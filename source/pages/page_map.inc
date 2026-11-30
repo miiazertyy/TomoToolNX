@@ -675,6 +675,57 @@ static void MapObjLayer(int px) {
     if (clipped) SDL_RenderSetClipRect(gRen, &clip); else SDL_RenderSetClipRect(gRen, nullptr);
 }
 
+// The island as a postcard for Home: the floor and everything built on it, 6
+// pixels a tile, drawn again only when the island changes. `objects`: how
+// many things stand on it.
+static SDL_Texture* MapPostcard(int* objects) {
+    static SDL_Texture* sCard = nullptr;
+    static uint32_t sSig = 0;
+    if (objects) *objects = 0;
+    if (!MapThumb()) return nullptr;
+    MapObjects();
+    if (objects) *objects = (int)sMapObjs.size();
+    const uint32_t sig = (sMapFloorSig * 16777619u) ^ sMapObjSig ^ 0x9e3779b9u;
+    if (sCard && sig == sSig) return sCard;
+    constexpr int px = 6, W = MAP_WIDTH * px, H = MAP_HEIGHT * px;
+    if (!sCard) {
+        sCard = SDL_CreateTexture(gRen, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, W, H);
+        if (!sCard) return nullptr;
+        SDL_SetTextureBlendMode(sCard, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(sCard, SDL_ScaleModeLinear);
+    }
+    sSig = sig;
+    SDL_Texture* prev = SDL_GetRenderTarget(gRen);
+    SDL_Rect clip{};
+    const bool clipped = SDL_RenderIsClipEnabled(gRen) == SDL_TRUE;
+    if (clipped) SDL_RenderGetClipRect(gRen, &clip);
+    SDL_SetRenderTarget(gRen, sCard);
+    SDL_RenderSetClipRect(gRen, nullptr);
+    SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(gRen, sMapSea.r, sMapSea.g, sMapSea.b, 255);
+    SDL_RenderClear(gRen);
+    SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_BLEND);
+    PushXformIdentity();
+    SDL_SetTextureAlphaMod(sMapTex, 255);
+    SDL_RenderCopy(gRen, sMapTex, nullptr, nullptr);
+    // back to front, as on the map
+    std::vector<const MapObjRect*> order;
+    for (const auto& o : sMapObjs) order.push_back(&o);
+    std::stable_sort(order.begin(), order.end(), [](const MapObjRect* a, const MapObjRect* b) { return a->y + a->h < b->y + b->h; });
+    for (const MapObjRect* o : order) {
+        const SDL_Rect b{ o->x * px, o->y * px, o->w * px, o->h * px };
+        int pw = 0, ph = 0;
+        if (SDL_Texture* top = MapActorTop(o->actor, &pw, &ph)) { MapDrawTop(b, top, o->turns, false, false, 0.f); continue; }
+        SDL_Texture* pic = Art::ItemPicture(MapActorArt(o->actor), &pw, &ph);
+        if (pic && pw > 0 && ph > 0) MapDrawPicture(b, pic, pw, ph, o->group, false, false, 0.f);
+        else MapDrawBlock(b, o->group, false, false, 0.f);
+    }
+    PopXform();
+    SDL_SetRenderTarget(gRen, prev);
+    if (clipped) SDL_RenderSetClipRect(gRen, &clip); else SDL_RenderSetClipRect(gRen, nullptr);
+    return sCard;
+}
+
 static void MapCanvas(SDL_Rect c, SDL_Rect hit) {
     const Input::Frame& in = Input::Last();
     const bool f = Focus::Is(kMapCanvasId);

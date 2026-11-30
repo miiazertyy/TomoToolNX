@@ -47,6 +47,12 @@ void HintZone(const std::string& key, SDL_Rect r);
 // This frame's tap, when it is inside r: taken (the page under it never sees
 // it). For things drawn over everything (the logo out for a walk).
 bool TakeTap(SDL_Rect r);
+// The finger is someone else's this frame (the buddy being dragged): the page
+// sees no touch at all, neither the press, the drag nor the release.
+void HideTouch();
+// Something drawn over the button hints (the buddy walking along the bottom):
+// a tap that starts inside r on the next Poll stays a tap, not a button.
+void Shield(SDL_Rect r);
 // A hint tapped a moment ago: how far its flash has run (0..1), or false.
 bool HintFlash(SDL_Rect r, float& t);
 void UseTime(double seconds);

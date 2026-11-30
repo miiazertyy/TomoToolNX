@@ -320,6 +320,29 @@ static void BuildGeometry(Id id, std::vector<Prim>& out) {
         out.push_back(S(12.0f, 15.4f, 18.0f,  9.4f, 2.3f));
         break;
     }
+    case Id::ChevronUp: {
+        out.push_back(S( 6.0f, 14.6f, 12.0f,  8.6f, 2.3f));
+        out.push_back(S(12.0f,  8.6f, 18.0f, 14.6f, 2.3f));
+        break;
+    }
+    case Id::CardHalf:
+    case Id::CardFull: {
+        // one wide card, or two side by side
+        auto box = [&](float x0, float y0, float x1, float y1) {
+            const float r = 1.8f;
+            out.push_back(S(x0 + r, y0, x1 - r, y0));
+            out.push_back(S(x1, y0 + r, x1, y1 - r));
+            out.push_back(S(x1 - r, y1, x0 + r, y1));
+            out.push_back(S(x0, y1 - r, x0, y0 + r));
+            poly(x1 - r, y0 + r, r, 270.f, 360.f, 3);
+            poly(x1 - r, y1 - r, r, 0.f, 90.f, 3);
+            poly(x0 + r, y1 - r, r, 90.f, 180.f, 3);
+            poly(x0 + r, y0 + r, r, 180.f, 270.f, 3);
+        };
+        if (id == Id::CardFull) box(3.5f, 7.0f, 20.5f, 17.0f);
+        else { box(3.5f, 7.0f, 10.8f, 17.0f); box(13.2f, 7.0f, 20.5f, 17.0f); }
+        break;
+    }
     case Id::Palette: {
         out.push_back(A(12.0f, 12.0f, 8.5f,  60.f, 360.f));       // open at the lower right
         out.push_back(A(15.6f, 16.6f, 2.6f, 200.f,  60.f));       // thumb hole

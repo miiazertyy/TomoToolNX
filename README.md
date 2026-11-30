@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="icon.jpg" width="110" alt="">
+<img src=".github/media/nobgicon.png" width="110" alt="">
 
 # TomoToolNX
 
@@ -44,6 +44,7 @@ importing into a blank Mii. The full list is in the [changelog](CHANGELOG.md).
 
 | | |
 |---|---|
+| **Home** | Your island at a glance, made of cards you choose, order and size (**Y**, Customize Home): the island's banner with the time, the figures, a postcard of your island with everything built on it, a Mii of the day, quick actions, backups, Phone & PC and the activity log |
 | **Miis** | Every Mii drawn as the game draws it, face paint included. Profile, personality, words, relationships, items, habits, house and the whole social web. Import and export individual Miis as `.ltd` files. **Y** shows every Mii at once |
 | **Textures** | Every UGC texture as a thumbnail grid. Drop a PNG, JPEG or WebP over any of them (face paint, food, goods, house exteriors...). Resized, alpha cleaned and re-encoded for you |
 | **Background removal** | Cuts the subject out of your PNG **on the console**, with a neural net running on the Switch itself. No website, no upload |

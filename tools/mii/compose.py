@@ -71,7 +71,17 @@ UPPER_LIP = [
     0x7c7c7c, 0xababab, 0xc6c1b6, 0xd9d9d9,
 ]
 MOLE = np.array([0x12, 0x0F, 0x0F], np.float32) / 255.0      # nn::mii MoleColor
-SHAVE = np.array([1 / 3, 0.4, 0.4], np.float32)               # the shaved-stubble ink
+SHAVE = np.array([1 / 3, 0.4, 0.4], np.float32)               # the shaved-stubble ink (linear light)
+BEARD_EDGE = 0.012          # model units: how soft a beard's edge is where it meets the face
+
+
+def srgb_to_linear(c):
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def linear_to_srgb(c):
+    c = np.clip(c, 0, 1)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
 
 
 def upper_lip(i):
@@ -298,7 +308,12 @@ def faceline(pack, ci, fl, skin):
         q = bilinear(t, s * t.shape[1], tt * t.shape[0])
         for ch, ink in inks:
             a = (q[..., ch] * inside)[..., None]
-            alb[:] = alb * (1 - a) + ink * a
+            if ink is SHAVE:
+                # the shaved shade is a linear-light colour, blended as the
+                # game's GPU does: a soft, darker tan, not a grey band
+                alb[:] = linear_to_srgb(srgb_to_linear(alb) * (1 - a) + ink * a)
+            else:
+                alb[:] = alb * (1 - a) + ink * a
 
     for cat, at, col_at, s0, aspect_k in FL_PARTS:
         typ = ci[at]
@@ -373,41 +388,95 @@ def quad(mask, t, cx, cy, sx, sy, rot, mirror, tint):
     over(mask, rgb, a * inside)
 
 
+def quad_m(mask, t, m, tx, ty, add, mirror, tint):
+    """A part drawn through its own matrix: the quad's local coordinates (x
+    from add to add + 1, y from -0.5 to 0.5) go to mask pixels by m (2 x 2),
+    then by (tx, ty)."""
+    if t is None:
+        return
+    det = m[0][0] * m[1][1] - m[0][1] * m[1][0]
+    if abs(det) < 1e-9:
+        return
+    H, W = mask.shape[:2]
+    ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
+    X = xs + 0.5 - tx
+    Y = ys + 0.5 - ty
+    u = (m[1][1] * X - m[0][1] * Y) / det - add
+    v = (-m[1][0] * X + m[0][0] * Y) / det + 0.5
+    inside = (u >= 0) & (u < 1) & (v >= 0) & (v < 1)
+    if mirror:
+        u = 1.0 - u
+    th, tw = t.shape[:2]
+    q = t[np.clip((v * th).astype(np.int32), 0, th - 1), np.clip((u * tw).astype(np.int32), 0, tw - 1)]
+    rgb, a = tint(q)
+    over(mask, rgb, a * inside)
+
+
+def turn(deg):
+    """A turn by deg degrees, clockwise on the picture (y goes down)."""
+    r = math.radians(deg)
+    return ((math.cos(r), -math.sin(r)), (math.sin(r), math.cos(r)))
+
+
+def mat(a, b):
+    return ((a[0][0] * b[0][0] + a[0][1] * b[1][0], a[0][0] * b[0][1] + a[0][1] * b[1][1]),
+            (a[1][0] * b[0][0] + a[1][1] * b[1][0], a[1][0] * b[0][1] + a[1][1] * b[1][1]))
+
+
+def apply(m, v):
+    return (m[0][0] * v[0] + m[0][1] * v[1], m[1][0] * v[0] + m[1][1] * v[1])
+
+
+SQUASH = ((SPX, 0.0), (0.0, SQY))
+
+
 def wrapped(default, stored, top):
     """A newer part's value: the eye's default moved by the stored delta, kept
     modulo the field's range (0..top)."""
     return (default + stored) % (top + 1)
 
 
+def eye_turn(pack, ci):
+    """The left eye's turn in degrees: the stored turn less the base (4) and
+    the eye's OffsetRotate (the game: (rotate + 32 - (4 + OffsetRotate)) % 32,
+    FFL's EYE_ROT_OFFSET)."""
+    t_eye = pack.tex.get(("Eye", ci[K["eyeType"]]))
+    off = t_eye[1] if t_eye else 0
+    return ((ci[K["eyeRotate"]] - 4 - off) % 32) * (360 / 32)
+
+
 def eye_extras(mask, pack, ci, base):
+    """Lids, lashes and the shine, as the game places them. Each eye turns
+    about its inner corner (where it is anchored); its axis point (the eye's
+    AxisForExpression, from that corner) turns with it, and every extra sits
+    in that frame: placed from the axis point, then turned with the eye. A
+    lid or lash is drawn turned by its own value, stretched by the eye's
+    shape (its aspect), then turned with the eye. The shine is not turned
+    with the eye: it sits at its offset from the axis point and turns by its
+    own value only. (Game code at 0x1737d0 eye, 0x1733a0 shine, 0x175630 and
+    0x2ffb20 lashes, 0x176010 and 0x2ff640 lids, 0x171910 the quad matrix.)"""
     g = lambda k: ci[K[k]]
     acc = pack.eye_acc.get(g("eyeType"))
     if not acc:
         return
     axis = pack.eye_axis.get(g("eyeType"), (0.0, 0.0))
     bs = 0.4 * g("eyeScale") + 1
-    w, h = 5.34375 * bs, 4.5 * bs * (0.12 * g("eyeAspect") + 0.64)
-    t_eye = pack.tex.get(("Eye", g("eyeType")))
-    off = t_eye[1] if t_eye else 0
-    rot_l = (g("eyeRotate") - 4 + off) * (360 / 32)
+    aspect = 0.12 * g("eyeAspect") + 0.64
+    w, h = 5.34375 * bs, 4.5 * bs * aspect
+    rot_l = eye_turn(pack, ci)
     black = np.zeros(3, np.float32)
     white = np.ones(3, np.float32)
     flat = lambda col: (lambda q: (np.broadcast_to(col, q.shape[:2] + (3,)), q[..., 0]))
     for side in (-1, 1):                          # -1: the eye on the left of the picture
         ax = 32 + side * g("eyeX") * SPX
         ay = g("eyeY") * 1.0760943 + 18.451524
-        rot = rot_l if side < 0 else -rot_l
-        rr = math.radians(rot)
-        # the eye's pivot: its axis point, inside the quad from the inner corner
-        px_ = ax + side * axis[0] * w * SPX
-        py_ = ay - axis[1] * h * SQY
-
-        def at(dx, dy):
-            ox, oy = side * dx * SPX, dy * SQY
-            return (px_ + ox * math.cos(rr) - oy * math.sin(rr), py_ + ox * math.sin(rr) + oy * math.cos(rr))
-
-        for cat, k0, top_y, lash in (("EyelidUpper", "du", 36, False), ("EyelidLower", "dl", 36, False),
-                                     ("EyelashUpper", "lu", 31, True), ("EyelashLower", "ll", 31, True)):
+        eye = turn(rot_l if side < 0 else -rot_l)
+        # the axis point, turned with the eye about its inner corner
+        o = apply(SQUASH, apply(eye, (side * axis[0] * w, -axis[1] * h)))
+        px_, py_ = ax + o[0], ay + o[1]
+        # (upper lids sit 5 steps higher than their stored place)
+        for cat, k0, top_y, lash, dy in (("EyelidUpper", "du", 36, False, 5), ("EyelidLower", "dl", 36, False, 0),
+                                         ("EyelashUpper", "lu", 31, True, 0), ("EyelashLower", "ll", 31, True, 0)):
             typ = g(k0 + "Type")
             t = pack.tex.get((cat, typ))
             if not typ or not t:
@@ -421,9 +490,11 @@ def eye_extras(mask, pack, ci, base):
             k = (S + 5) / 28.0 if lash else (S + 8) * 0.04
             sx = k * w
             sy = k * w * (0.12 * A + 0.64) * 0.8421053
-            cx, cy = at(w * (X / 31 - axis[0]), h * (axis[1] + Y / 31 - 0.5))
-            ang = rot - side * ((R if R < 16 else R - 32) * 11.25)
-            quad(mask, pack.pic("tex/" + t[0] + ".png"), cx * base, cy * base, sx * base, sy * base, ang, side > 0, flat(black))
+            off = apply(SQUASH, apply(eye, (side * w * (X / 31 - axis[0]), h * (axis[1] + (Y - dy) / 31 - 0.5))))
+            own = turn(-side * (R if R < 16 else R - 32) * 11.25)
+            m = mat(SQUASH, mat(eye, mat(((1.0, 0.0), (0.0, aspect)), mat(own, ((sx, 0.0), (0.0, sy))))))
+            m = ((m[0][0] * base, m[0][1] * base), (m[1][0] * base, m[1][1] * base))
+            quad_m(mask, pack.pic("tex/" + t[0] + ".png"), m, (px_ + off[0]) * base, (py_ + off[1]) * base, -0.5, side > 0, flat(black))
         typ = g("hiType")
         t = pack.tex.get(("Highlight", typ))
         if typ and t:
@@ -432,12 +503,15 @@ def eye_extras(mask, pack, ci, base):
             Y = wrapped(d["y"], g("hiY"), 32)
             S = wrapped(d["s"], g("hiScale"), 14)
             A = wrapped(d["a"], g("hiAspect"), 6)
+            # its own turn: the default plus the stored value on the left, the
+            # stored value less the default on the right
+            R = wrapped(d["r"], g("hiRotate"), 31) if side < 0 else (g("hiRotate") - int(d["r"])) % 32
             hs = 0.0345479 * S + 0.1554656
             sx = hs * min(w, h / 0.8421053)
             sy = sx * (0.12 * A + 0.64)
             cx = px_ + (0.5 - X / 32) * w * SPX
             cy = py_ + (Y / 32 - 0.5) * h * SQY
-            quad(mask, pack.pic("tex/" + t[0] + ".png"), cx * base, cy * base, sx * base, sy * base, 0, False, flat(white))
+            quad(mask, pack.pic("tex/" + t[0] + ".png"), cx * base, cy * base, sx * base, sy * base, R * 11.25, False, flat(white))
 
 
 # Face paint: the player's drawing (256 x 256), centred on the face texture a
@@ -491,7 +565,8 @@ def compose_face(pack, ci, res=256):
         bs = 0.4 * g("eyebrowScale") + 1
         w, h = 5.0625 * bs * base, 4.5 * bs * (0.12 * g("eyebrowAspect") + 0.64) * base
         y = (g("eyebrowY") * PYM + PYA + 11.920528) * base
-        rot = (g("eyebrowRotate") - 6 + off) * (360 / 32)
+        # the stored turn less the base (6) and the eyebrow's OffsetRotate
+        rot = ((g("eyebrowRotate") - 6 - off) % 32) * (360 / 32)
         tint = flat(colour(g("eyebrowColor")))
         place(mask, p, (32 - sx) * base, y, w, h, rot, "left", False, tint)
         place(mask, p, (32 + sx) * base, y, w, h, 360 - rot, "right", True, tint)
@@ -510,7 +585,7 @@ def compose_face(pack, ci, res=256):
         bs = 0.4 * g("eyeScale") + 1
         w, h = 5.34375 * bs * base, 4.5 * bs * (0.12 * g("eyeAspect") + 0.64) * base
         y = (g("eyeY") * PYM + PYA + 13.822246) * base
-        rot = (g("eyeRotate") - 4 + off) * (360 / 32)
+        rot = eye_turn(pack, ci)
         place(mask, p, (32 - sx) * base, y, w, h, rot, "left", False, tint)
         place(mask, p, (32 + sx) * base, y, w, h, 360 - rot, "right", True, tint)
     # Eye extras: lids, lashes, highlights, placed in each eye's own frame
@@ -632,10 +707,18 @@ def portrait(pack, ci, facepaint=None):
         b_rgba = lit_rgba(pack.pic(beard[0]), colour(g("beardColor")))
         if d.any():
             b_rgba = warp(b_rgba, N, 0, 0, 1.0, *d)
-        put(hcv, b_rgba)
         zb = pack.depth(beard[1])
         if zb is not None:
-            zh = np.maximum(zh, warp_z(zb, N, 0, 0, 1.0, *d) if d.any() else zb)
+            zb = warp_z(zb, N, 0, 0, 1.0, *d) if d.any() else zb
+            # A beard is a shell around the jaw: the face is in front of it in
+            # the middle (the mouth and chin show), it shows along the jaw and
+            # below the chin. Depth-tested, with a soft edge where they meet.
+            k = np.where(np.isfinite(zh), np.clip((zb - np.where(np.isfinite(zh), zh, 0) + BEARD_EDGE) / (2 * BEARD_EDGE), 0, 1), 1.0)
+            k = np.where(np.isfinite(zb), k, 0.0).astype(np.float32)
+            over(hcv, b_rgba[..., :3], b_rgba[..., 3] * k)
+            zh = np.maximum(zh, zb)
+        else:
+            put(hcv, b_rgba)
     nose = pack.noses.get(g("noseType"))
     if nose and pack.pic(nose) is not None:
         ax, ay = h0["set_nose"]

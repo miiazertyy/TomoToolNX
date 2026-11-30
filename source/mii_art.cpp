@@ -91,9 +91,17 @@ Rgb Colour(int i) {
 Rgb UpperLip(int i) { return i >= 0 && i < 100 ? Hex(kUpperLip[i]) : Rgb{ 0.f, 0.f, 0.f }; }
 const Rgb kBlack{ 0.f, 0.f, 0.f }, kWhite{ 1.f, 1.f, 1.f };
 const Rgb kMole{ 0x12 / 255.f, 0x0F / 255.f, 0x0F / 255.f };    // nn::mii MoleColor
-const Rgb kShave{ 1.f / 3.f, 0.4f, 0.4f };                       // the shaved-stubble ink
+const Rgb kShave{ 1.f / 3.f, 0.4f, 0.4f };                       // the shaved-stubble ink (linear light)
 const float kNoDepth = -std::numeric_limits<float>::infinity();
 const float SPX = 0.88961464f, SQY = 0.9276675f;                  // the face texture's squash
+const float kBeardEdge = 0.012f;   // model units: how soft a beard's edge is where it meets the face
+const float kDeg = 3.14159265f / 180.f;
+
+inline float SrgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
+inline float LinearToSrgb(float c) {
+    c = std::min(1.f, std::max(0.f, c));
+    return c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1.f / 2.4f) - 0.055f;
+}
 
 // A picture of the pack, kept on the CPU (RGBA, 8 bits).
 struct Pic {
@@ -390,7 +398,9 @@ void Faceline(const uint8_t* ci, const Pic& fl, Rgb skin, std::vector<float>& al
     const size_t n = (size_t)fl.w * fl.h;
     alb.resize(n * 3);
     for (size_t i = 0; i < n; i++) { alb[i * 3] = skin.r; alb[i * 3 + 1] = skin.g; alb[i * 3 + 2] = skin.b; }
-    struct Paint { const Pic* t; float u0, v0, w, h; Rgb ink[2]; bool two; };
+    // linear: the first ink is a linear-light colour, blended as the game's
+    // GPU does (the stubble's shaved shade: a soft darker tan, not grey)
+    struct Paint { const Pic* t; float u0, v0, w, h; Rgb ink[2]; bool two; bool linear; };
     std::vector<Paint> paints;
     for (const FlPart& fp : kFlParts) {
         const int typ = ci[fp.at];
@@ -404,13 +414,13 @@ void Faceline(const uint8_t* ci, const Pic& fl, Rgb skin, std::vector<float>& al
         const float right = 1.f - ci[o + 2] * kFlStep, mid = 0.14f + ci[o + 3] * kFlStep * 0.5f;
         const Rgb ink = fp.colAt >= 0 ? Colour(ci[fp.colAt]) : kBlack;
         // blush and its freckles (black)
-        paints.push_back({ &p, right - w, mid - h * 0.5f, w, h, { ink, kBlack }, fp.colAt == 0x3F });
+        paints.push_back({ &p, right - w, mid - h * 0.5f, w, h, { ink, kBlack }, fp.colAt == 0x3F, false });
     }
     // stubble covers the whole texture: the shaved shade, then its colour
     if (const int typ = ci[kBeardShortType])
         if (const Tex* t = TexOf("BeardShort", typ)) {
             const Pic& p = Load("tex/" + t->name + ".png");
-            if (p.ok) paints.push_back({ &p, 0.f, 0.f, 1.f, 1.f, { kShave, Colour(ci[kBeardShortColor]) }, true });
+            if (p.ok) paints.push_back({ &p, 0.f, 0.f, 1.f, 1.f, { kShave, Colour(ci[kBeardShortColor]) }, true, true });
         }
     if (paints.empty()) return;
     for (size_t i = 0; i < n; i++) {
@@ -425,7 +435,14 @@ void Faceline(const uint8_t* ci, const Pic& fl, Rgb skin, std::vector<float>& al
             Sample(pt.t->px.data(), pt.t->w, pt.t->h, s * pt.t->w, tt * pt.t->h, smp);
             for (int ch = 0; ch < (pt.two ? 2 : 1); ch++) {
                 const float k = smp[ch];
+                if (k <= 0.f) continue;
                 const Rgb& ink = pt.ink[ch];
+                if (ch == 0 && pt.linear) {
+                    a[0] = LinearToSrgb(SrgbToLinear(a[0]) * (1.f - k) + ink.r * k);
+                    a[1] = LinearToSrgb(SrgbToLinear(a[1]) * (1.f - k) + ink.g * k);
+                    a[2] = LinearToSrgb(SrgbToLinear(a[2]) * (1.f - k) + ink.b * k);
+                    continue;
+                }
                 a[0] = a[0] * (1.f - k) + ink.r * k; a[1] = a[1] * (1.f - k) + ink.g * k; a[2] = a[2] * (1.f - k) + ink.b * k;
             }
         }
@@ -459,32 +476,73 @@ void Place(Canvas& mask, const Pic& t, float px, float py, float sx, float sy, f
 auto FlatTint(Rgb c) {
     return [c](const uint8_t* q, float& r, float& g, float& b, float& a) { r = c.r; g = c.g; b = c.b; a = q[0] / 255.f; };
 }
+// A part drawn through its own matrix m (2 x 2, row-major): the quad's local
+// coordinates (x from `add` to add + 1, y from -0.5 to 0.5) go to mask
+// pixels by m, then by (tx, ty).
+template <class TintFn>
+void PlaceM(Canvas& mask, const Pic& t, const float m[4], float tx, float ty, float add, bool mirror, TintFn tint) {
+    if (!t.ok) return;
+    const float det = m[0] * m[3] - m[1] * m[2];
+    if (fabsf(det) < 1e-9f) return;
+    float x0f = 1e9f, x1f = -1e9f, y0f = 1e9f, y1f = -1e9f;
+    for (int k = 0; k < 4; k++) {                                   // the quad's corners: the pixels to visit
+        const float lx = add + (k & 1), ly = (k & 2) ? 0.5f : -0.5f;
+        const float x = tx + m[0] * lx + m[1] * ly, y = ty + m[2] * lx + m[3] * ly;
+        x0f = std::min(x0f, x); x1f = std::max(x1f, x); y0f = std::min(y0f, y); y1f = std::max(y1f, y);
+    }
+    const int x0 = std::max(0, (int)floorf(x0f)), x1 = std::min(mask.w - 1, (int)ceilf(x1f));
+    const int y0 = std::max(0, (int)floorf(y0f)), y1 = std::min(mask.h - 1, (int)ceilf(y1f));
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+            const float X = x + 0.5f - tx, Y = y + 0.5f - ty;
+            float u = (m[3] * X - m[1] * Y) / det - add;
+            const float v = (-m[2] * X + m[0] * Y) / det + 0.5f;
+            if (u < 0.f || u >= 1.f || v < 0.f || v >= 1.f) continue;
+            if (mirror) u = 1.f - u;
+            const int px = std::min(t.w - 1, (int)(u * t.w)), py = std::min(t.h - 1, (int)(v * t.h));
+            float rr, gg, bb, aa;
+            tint(t.At(px, py), rr, gg, bb, aa);
+            mask.Over(x, y, rr, gg, bb, aa);
+        }
+}
 // A newer part's value: the eye's default moved by the stored one, kept in
 // the field's range (0..top).
 int Wrapped(int def, int stored, int top) { return ((def + stored) % (top + 1) + (top + 1)) % (top + 1); }
+// The left eye's turn in degrees: the stored turn less the base (4) and the
+// eye's OffsetRotate (the game: (rotate + 32 - (4 + OffsetRotate)) % 32,
+// FFL's EYE_ROT_OFFSET).
+float EyeTurn(const uint8_t* ci) {
+    const Tex* te = TexOf("Eye", ci[kEyeType]);
+    return (((ci[kEyeRotate] - 4 - (te ? te->offsetRotate : 0)) % 32 + 32) % 32) * (360.f / 32.f);
+}
 
-// Lids, lashes and the shine, each placed in its eye's own frame.
+// Lids, lashes and the shine, as the game places them. Each eye turns about
+// its inner corner (where it is anchored); its axis point (the eye's
+// AxisForExpression, from that corner) turns with it, and every extra sits in
+// that frame: placed from the axis point, then turned with the eye. A lid or
+// lash is drawn turned by its own value, stretched by the eye's shape (its
+// aspect), then turned with the eye. The shine is not turned with the eye: it
+// sits at its offset from the axis point and turns by its own value only.
+// (tools/mii/compose.py eye_extras says where in the game's code this is.)
 void EyeExtras(Canvas& mask, const uint8_t* ci, float base) {
     auto it = sPack.eyeAcc.find(ci[kEyeType]);
     if (it == sPack.eyeAcc.end()) return;
     const EyeAcc& e = it->second;
-    const float bs = 0.4f * ci[kEyeScale] + 1.f;
-    const float w = 5.34375f * bs, h = 4.5f * bs * (0.12f * ci[kEyeAspect] + 0.64f);
-    const Tex* te = TexOf("Eye", ci[kEyeType]);
-    const float rotL = (ci[kEyeRotate] - 4 + (te ? te->offsetRotate : 0)) * (360.f / 32.f);
-    struct Kind { const char* cat; int at, topY, slot; bool lash; };
-    static const Kind kKinds[4] = { { "EyelidUpper", kLidUpper, 36, 0, false }, { "EyelidLower", kLidLower, 36, 1, false },
-                                    { "EyelashUpper", kLashUpper, 31, 2, true }, { "EyelashLower", kLashLower, 31, 3, true } };
+    const float bs = 0.4f * ci[kEyeScale] + 1.f, aspect = 0.12f * ci[kEyeAspect] + 0.64f;
+    const float w = 5.34375f * bs, h = 4.5f * bs * aspect;
+    const float rotL = EyeTurn(ci);
+    // upper lids sit 5 steps higher than their stored place
+    struct Kind { const char* cat; int at, topY, slot, dy; bool lash; };
+    static const Kind kKinds[4] = { { "EyelidUpper", kLidUpper, 36, 0, 5, false }, { "EyelidLower", kLidLower, 36, 1, 0, false },
+                                    { "EyelashUpper", kLashUpper, 31, 2, 0, true }, { "EyelashLower", kLashLower, 31, 3, 0, true } };
     for (int side = -1; side <= 1; side += 2) {                     // -1: the eye on the left of the picture
         const float ax = 32.f + side * ci[kEyeX] * SPX, ay = ci[kEyeY] * 1.0760943f + 18.451524f;
-        const float rot = side < 0 ? rotL : -rotL, rr = rot * 3.14159265f / 180.f;
-        // the eye's pivot: its axis point, inside the quad from the inner corner
-        const float px = ax + side * e.axis[0] * w * SPX, py = ay - e.axis[1] * h * SQY;
-        auto at = [&](float dx, float dy, float& cx, float& cy) {
-            const float ox = side * dx * SPX, oy = dy * SQY;
-            cx = px + ox * cosf(rr) - oy * sinf(rr);
-            cy = py + ox * sinf(rr) + oy * cosf(rr);
-        };
+        const float th = (side < 0 ? rotL : -rotL) * kDeg, c = cosf(th), s = sinf(th);
+        // a point of the eye's frame on the face: turned with the eye, squashed
+        auto turn = [&](float x, float y, float& ox, float& oy) { ox = (x * c - y * s) * SPX; oy = (x * s + y * c) * SQY; };
+        float px, py;                                               // the axis point
+        turn(side * e.axis[0] * w, -e.axis[1] * h, px, py);
+        px += ax; py += ay;
         for (const Kind& k : kKinds) {
             const int typ = ci[k.at];
             const Tex* t = typ ? TexOf(k.cat, typ) : nullptr;
@@ -495,19 +553,27 @@ void EyeExtras(Canvas& mask, const uint8_t* ci, float base) {
             const float kk = k.lash ? (S + 5) / 28.f : (S + 8) * 0.04f;
             const float sx = kk * w, sy = kk * w * (0.12f * A + 0.64f) * 0.8421053f;
             float cx, cy;
-            at(w * (X / 31.f - e.axis[0]), h * (e.axis[1] + Y / 31.f - 0.5f), cx, cy);
-            const float ang = rot - side * ((R < 16 ? R : R - 32) * 11.25f);
-            Place(mask, Load("tex/" + t->name + ".png"), cx * base, cy * base, sx * base, sy * base, ang, Origin::Center, side > 0, FlatTint(kBlack));
+            turn(side * w * (X / 31.f - e.axis[0]), h * (e.axis[1] + (Y - k.dy) / 31.f - 0.5f), cx, cy);
+            // m = squash · eye turn · (1, aspect) · own turn · size
+            const float own = -side * ((R < 16 ? R : R - 32) * 11.25f) * kDeg, oc = cosf(own), os = sinf(own);
+            const float a0 = oc * sx, a1 = -os * sy, a2 = aspect * os * sx, a3 = aspect * oc * sy;
+            const float m[4] = { (c * a0 - s * a2) * SPX * base, (c * a1 - s * a3) * SPX * base,
+                                 (s * a0 + c * a2) * SQY * base, (s * a1 + c * a3) * SQY * base };
+            PlaceM(mask, Load("tex/" + t->name + ".png"), m, (px + cx) * base, (py + cy) * base, -0.5f, side > 0, FlatTint(kBlack));
         }
         const int typ = ci[kHighlight];
         if (const Tex* t = typ ? TexOf("Highlight", typ) : nullptr) {
             const Acc& d = e.c[4];
             const int X = Wrapped(d.x, ci[kHighlight + 4], 32), Y = Wrapped(d.y, ci[kHighlight + 5], 32);
             const int S = Wrapped(d.s, ci[kHighlight + 1], 14), A = Wrapped(d.a, ci[kHighlight + 2], 6);
+            // its own turn: the default plus the stored value on the left, the
+            // stored value less the default on the right
+            const int R = side < 0 ? Wrapped(d.r, ci[kHighlight + 3], 31) : Wrapped(-d.r, ci[kHighlight + 3], 31);
             const float hs = 0.0345479f * S + 0.1554656f;
             const float sx = hs * std::min(w, h / 0.8421053f), sy = sx * (0.12f * A + 0.64f);
             const float cx = px + (0.5f - X / 32.f) * w * SPX, cy = py + (Y / 32.f - 0.5f) * h * SQY;
-            Place(mask, Load("tex/" + t->name + ".png"), cx * base, cy * base, sx * base, sy * base, 0.f, Origin::Center, false, FlatTint(kWhite));
+            Place(mask, Load("tex/" + t->name + ".png"), cx * base, cy * base, sx * base, sy * base, R * 11.25f, Origin::Center, false,
+                  FlatTint(kWhite));
         }
     }
 }
@@ -521,7 +587,8 @@ void ComposeFace(Canvas& mask, const uint8_t* ci) {
         const float sx = ci[kEyebrowX] * SPX, bs = 0.4f * ci[kEyebrowScale] + 1.f;
         const float w = 5.0625f * bs * base, h = 4.5f * bs * (0.12f * ci[kEyebrowAspect] + 0.64f) * base;
         const float y = (ci[kEyebrowY] * POS_Y_MUL + POS_Y_ADD + 11.920528f) * base;
-        const float rot = (ci[kEyebrowRotate] - 6 + t->offsetRotate) * (360.f / 32.f);
+        // the stored turn less the base (6) and the eyebrow's OffsetRotate
+        const float rot = (((ci[kEyebrowRotate] - 6 - t->offsetRotate) % 32 + 32) % 32) * (360.f / 32.f);
         Place(mask, p, (32 - sx) * base, y, w, h, rot, Origin::Left, false, FlatTint(Colour(ci[kEyebrowColor])));
         Place(mask, p, (32 + sx) * base, y, w, h, 360.f - rot, Origin::Right, true, FlatTint(Colour(ci[kEyebrowColor])));
     }
@@ -540,7 +607,7 @@ void ComposeFace(Canvas& mask, const uint8_t* ci) {
         const float sx = ci[kEyeX] * SPX, bs = 0.4f * ci[kEyeScale] + 1.f;
         const float w = 5.34375f * bs * base, h = 4.5f * bs * (0.12f * ci[kEyeAspect] + 0.64f) * base;
         const float y = (ci[kEyeY] * POS_Y_MUL + POS_Y_ADD + 13.822246f) * base;
-        const float rot = (ci[kEyeRotate] - 4 + t->offsetRotate) * (360.f / 32.f);
+        const float rot = EyeTurn(ci);
         Place(mask, p, (32 - sx) * base, y, w, h, rot, Origin::Left, false, tint);
         Place(mask, p, (32 + sx) * base, y, w, h, 360.f - rot, Origin::Right, true, tint);
     }
@@ -770,16 +837,28 @@ static void Compose(const uint8_t* ci, const FacePaint* paint, bool paintFront, 
             const float dx = head.beard[0] - h0.beard[0], dy = head.beard[1] - h0.beard[1];
             Img lit = LitImg(p, Colour(ci[kBeardColor]));
             if (dx != 0.f || dy != 0.f) lit = Warp(lit, 0, 0, 1.f, dx, dy, false);
-            for (int i = 0; i < N * N; i++) {
-                const float* q = &lit.px[(size_t)i * 4];
-                if (q[3] > 0.f) hcv.Over(i % N, i / N, q[0], q[1], q[2], q[3]);
-            }
+            std::vector<float> zb;
             const Pic& zp = Load(b->z);
             if (zp.ok && zp.w == N) {
-                std::vector<float> zb = DepthOf(zp);
+                zb = DepthOf(zp);
                 if (dx != 0.f || dy != 0.f) zb = WarpZ(zb, N, 0, 0, 1.f, dx, dy, false);
-                for (int i = 0; i < N * N; i++) zh[i] = std::max(zh[i], zb[i]);
             }
+            // A beard is a shell around the jaw: the face is in front of it in
+            // the middle (the mouth and chin show), it shows along the jaw and
+            // below the chin. Depth-tested, with a soft edge where they meet.
+            for (int i = 0; i < N * N; i++) {
+                const float* q = &lit.px[(size_t)i * 4];
+                if (q[3] <= 0.f) continue;
+                float k = 1.f;
+                if (!zb.empty()) {
+                    if (std::isinf(zb[i])) continue;
+                    if (!std::isinf(zh[i])) k = std::min(1.f, std::max(0.f, (zb[i] - zh[i] + kBeardEdge) / (2.f * kBeardEdge)));
+                    if (k <= 0.f) continue;
+                }
+                hcv.Over(i % N, i / N, q[0], q[1], q[2], q[3] * k);
+            }
+            if (!zb.empty())
+                for (int i = 0; i < N * N; i++) zh[i] = std::max(zh[i], zb[i]);
         }
     }
     if (const std::string* nose = Find(sPack.noses, (int)ci[kNoseType])) {

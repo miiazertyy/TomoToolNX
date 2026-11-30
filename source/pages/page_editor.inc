@@ -70,6 +70,9 @@ static bool EdOwnsMode(OnSwitchMode m) {
 
 static bool         sLeaveAsk = false;
 static bool         sWarnAsk = false;
+// Where the highlight goes on the place opened next (a Home shortcut to the
+// map's canvas or to one Mii): the place's own memory would win otherwise.
+static Ui::Id       sEdFocusNext = 0;
 static OnSwitchMode sWarnTarget = OnSwitchMode::WebUI;
 static double       sWarnAt = 0;
 static Ui::Id       sEdLastFocus = 0;
@@ -327,22 +330,33 @@ static void EdUndoButton(SDL_Rect r, SDL_Rect tipArea) {
 }
 
 // ── Sidebar ──────────────────────────────────────────────────────────────────
-// The fold toggle: a round button at the top (right of the name; under the
-// logo when folded).
+// The fold toggle at the top (right of the name; under the logo when folded),
+// in the look of the sidebar's other buttons: a soft accent button like Save
+// now's, its arrow leaning the way the sidebar will go.
 static void EdFoldButton(SDL_Rect r) {
     const Ui::Id id = Ui::HashStr("ed.fold");
     Focus::Node n;
-    n.id = id; n.r = { r.x - 6, r.y - 6, r.w + 12, r.h + 12 }; n.radius = r.h / 2 + 6;
+    n.id = id; n.r = { r.x - 5, r.y - 5, r.w + 10, r.h + 10 }; n.radius = 16;
     n.flags = (uint16_t)(Focus::Ring | Focus::OwnSound);
     n.hint = Tx(gSideFolded ? "side.open" : "side.fold");
     n.press = []() { EdSetFolded(!gSideFolded); };
     Focus::Add(std::move(n));
     W::BeginPress(id, r);
     const bool f = Focus::Is(id);
-    const float cx = r.x + r.w / 2.f, cy = r.y + r.h / 2.f, R = r.w / 2.f;
-    FillDisc(cx, cy, R, Mix(gTheme.panel, gTheme.text, f ? 0.16f : 0.07f));
-    StrokeArc(cx, cy, R, 1.2f, 0.f, 360.f, Alpha(gTheme.text, f ? 70 : 30), Alpha(gTheme.text, f ? 70 : 30));
-    UiIcons::Draw(gSideFolded ? UiIcons::Id::PanelOpen : UiIcons::Id::PanelClose, (int)cx, (int)cy, 20, f ? gTheme.text : gTheme.dim);
+    static double sFocusAt = -10;
+    if (!f) sFocusAt = -10; else if (sFocusAt < 0) sFocusAt = Motion::Now();
+    const SDL_Color acc = gTheme.gold;
+    const SDL_Color fill = Mix(gTheme.panel, acc, f ? 0.34f : 0.2f), ink = Mix(acc, gTheme.text, f ? 0.2f : 0.35f);
+    FillRectRounded(r.x, r.y + 2, r.w, r.h, 11, SDL_Color{ 0, 0, 0, 38 });
+    FillRectRounded(r.x, r.y, r.w, r.h, 11, fill);
+    FillRectRounded(r.x + 2, r.y + 2, r.w - 4, (r.h - 4) / 2, 9, Alpha(SDL_Color{ 255, 255, 255, 255 }, f ? 20 : 12));
+    // highlighted, the icon leans toward where the sidebar goes, then back
+    float lean = 0.f;
+    if (f && !Motion::Reduced()) {
+        const float u = (float)fmod(Motion::Now() - sFocusAt, 1.6) / 1.6f;
+        lean = sinf(std::min(1.f, u * 2.5f) * 3.14159265f) * 2.5f * (gSideFolded ? 1.f : -1.f);
+    }
+    UiIcons::Draw(gSideFolded ? UiIcons::Id::PanelOpen : UiIcons::Id::PanelClose, (int)lroundf(r.x + r.w / 2.f + lean), r.y + r.h / 2, 20, ink);
     W::EndPress();
 }
 
@@ -370,7 +384,7 @@ static void EdSidebar() {
     const bool gliding = sEdFoldTw.Busy();
     FillRectSquare(0, 0, sEdSideW, SCREEN_H, Alpha(gTheme.panel, 120));
     FillRectSquare(sEdSideW - 1, 0, 1, SCREEN_H, Alpha(gTheme.border, 200));
-    const SDL_Rect foldR = R({ kEdSideOpenW - 36, 22, 28, 28 }, { (kEdSideFoldW - 28) / 2, 74, 28, 28 });
+    const SDL_Rect foldR = R({ kEdSideOpenW - 42, 20, 32, 32 }, { (kEdSideFoldW - 32) / 2, 72, 32, 32 });
     const std::string island = IslandName();
     Brand(24, 26, island.empty() ? UserName() : island, k, kEdSideFoldW / 2, foldR.x - 8);
     EdFoldButton(foldR);
@@ -686,8 +700,8 @@ static int TextLines(const std::string& s, int x, int y, int w, SDL_Color c, Fon
     return n * lh;
 }
 
-static void ActivityCard(SDL_Rect r) {
-    W::BeginBlock(r);
+static void ActivityCard(SDL_Rect r, bool block = true) {
+    if (block) W::BeginBlock(r);
     W::Card(r);
     W::Eyebrow(r.x + 22, r.y + 16, Tx("home.activity"), gTheme.faint);
     const int lineH = TextH(Font::Body) + 3;
@@ -698,126 +712,10 @@ static void ActivityCard(SDL_Rect r) {
         FillDisc((float)(r.x + 26), (float)(ly + lineH / 2), 3.f, gLog[i].col);
         W::Marquee(Ui::IdMix(Ui::HashStr("home.log"), (uint32_t)i), gLog[i].text, r.x + 38, ly, r.w - 60, gTheme.dim, Font::Body, true);
     }
-    W::EndBlock();
+    if (block) W::EndBlock();
 }
 
-// ── Home ─────────────────────────────────────────────────────────────────────
-static void PageHome() {
-    if (gHomeCacheStale) HomeRefreshCache();
-    const std::string island = IslandName();
-    std::string who = PlayerName();
-    const std::string user = UserName();
-    if (!user.empty()) who += (who.empty() ? "" : "  \xC2\xB7  ") + user;
-    const bool unsaved = HasUnsavedChanges();
-    const std::string st = Tx(unsaved ? "status.unsaved" : "home.saved");
-    int y = 34;
-    // The hero: the user's picture, the island's name big, who plays it, and
-    // the island itself on the right (its own map, fading into the card).
-    const SDL_Rect hero{ sEdX, y, sEdW, 180 };
-    W::BeginBlock(hero);
-    {
-        W::Card(hero);
-        const SDL_Color cardC = Mix(gTheme.bg, gTheme.panel, 0.87f);
-        int mapX = hero.x + hero.w;
-        if (SDL_Texture* mt = MapThumb()) {
-            const int mh = hero.h - 24, mw = mh * 3 / 2;                     // the island is 120 × 80 tiles
-            const SDL_Rect mr{ hero.x + hero.w - 12 - mw, hero.y + 12, mw, mh };
-            DrawTexture(mt, nullptr, mr, 230);
-            const int fw = mw / 2, strips = 24;
-            for (int i = 0; i < strips; i++) {
-                const float k = 1.f - (float)i / strips;
-                FillRectSquare(mr.x + i * fw / strips, mr.y, fw / strips + 1, mr.h, Alpha(cardC, (int)(255 * k * k)));
-            }
-            MaskCorners(mr.x, mr.y, mr.w, mr.h, 16, cardC);
-            mapX = mr.x + fw / 2;
-        }
-        SDL_Texture* tex = (gUserSel >= 0 && gUserSel < (int)gAvatarTextures.size()) ? gAvatarTextures[gUserSel] : nullptr;
-        const int av = 120, ax = hero.x + 26, ay = hero.y + (hero.h - av) / 2;
-        if (tex) {
-            DrawTexture(tex, nullptr, SDL_Rect{ ax, ay, av, av });
-            MaskCorners(ax, ay, av, av, 30, cardC);
-        } else {
-            W::IconTile(ax, ay, av, UiIcons::Id::Home, gTheme.gold);
-        }
-        StrokeRectRounded((float)ax - 4.f, (float)ay - 4.f, (float)av + 8.f, (float)av + 8.f, 34.f, 3.f, Alpha(gTheme.gold, 190));
-        const int tx = ax + av + 28, tw = mapX - tx - 16;
-        W::Eyebrow(tx, ay + 2, Tx("home.eyebrow.island"), gTheme.faint);
-        W::Marquee(Ui::HashStr("home.island"), island.empty() ? Tx("common.noname") : island, tx, ay + 18, tw, gTheme.text, Font::Xl, true);
-        int px = tx;
-        const int py = ay + av - 36;
-        const std::string player = PlayerName();
-        if (!player.empty()) px += IconPill(px, py, Art::Id::IcoPlayer, player) + 10;
-        if (!user.empty()) px += IconPill(px, py, Art::Id::IcoFace, user) + 10;
-        W::Pill(px, py + 4, st, unsaved ? Ui::Tone::Warn : Ui::Tone::Good, true);
-        if (gUpdateCheck && Updater::GetState() == Updater::State::UpdateAvailable) {
-            // On the label's line, after it, with room between them.
-            const std::string up = TokenFill(Tx("home.update"), "{v}", Updater::GetLatestVersion());
-            const int ew = TextW(UpperUtf8(Tx("home.eyebrow.island")), Font::Xs);
-            const int ux = std::min(tx + ew + 16, tx + tw - W::PillW(up, true));
-            W::Pill(std::max(tx + ew + 16, ux), ay - 4, up, Ui::Tone::Second, true);
-        }
-        (void)who;
-    }
-    W::EndBlock();
-    y += hero.h + 20;
-    // Figures: each opens its place.
-    {
-        const int gap = 18, w = (sEdW - 2 * gap) / 3, h = 116;
-        const SDL_Rect r0{ sEdX, y, w, h }, r1{ sEdX + w + gap, y, w, h }, r2{ sEdX + 2 * (w + gap), y, w, h };
-        W::BeginBlock(r0);
-        FigureTile(Ui::HashStr("home.miis"), r0, Art::Id::ArtMii, UiIcons::Id::Users, (int)gMiis.size(), "", Tx("home.stat.miis"),
-                   []() { GoPage(OnSwitchMode::MiiStats); }, Focus::Default);
-        W::EndBlock();
-        W::BeginBlock(r1);
-        FigureTile(Ui::HashStr("home.tex"), r1, Art::Id::ArtAtelier, UiIcons::Id::Image, (int)gEntries.size(), "", Tx("home.stat.textures"),
-                   []() { GoPage(OnSwitchMode::UGC); });
-        W::EndBlock();
-        W::BeginBlock(r2);
-        FigureTile(Ui::HashStr("home.bk"), r2, Art::Id::IcoBackups, UiIcons::Id::Clock, gHomeBackupCount, " / " + std::to_string(gMaxBackups),
-                   Tx("home.stat.backups"), []() { GoPage(OnSwitchMode::Backups); });
-        W::EndBlock();
-        y += h + 20;
-    }
-    // Backups and Phone & PC, side by side.
-    {
-        const int gap = 18, w = (sEdW - gap) / 2, h = 226;
-        const SDL_Rect a{ sEdX, y, w, h }, b{ sEdX + w + gap, y, w, h };
-        W::BeginBlock(a);
-        W::Card(a);
-        W::Eyebrow(a.x + 22, a.y + 18, Tx("home.backups.title"), gTheme.faint);
-        const std::string last = gHomeLastBackup.empty() ? Tx("home.backups.none")
-                                                         : TokenFill(Tx("home.backups.last"), "{date}", gHomeLastBackup);
-        W::Marquee(Ui::HashStr("home.lastbk"), last, a.x + 22, a.y + 42, a.w - 44, gTheme.text, Font::Row, true);
-        TextLines(Tx("home.backups.where"), a.x + 22, a.y + 84, a.w - 44, gTheme.faint, Font::Sm, 2);
-        const int bw = (a.w - 44 - 12) / 2, by = a.y + a.h - 22 - 52;
-        W::Button(Ui::HashStr("home.backupnow"), { a.x + 22, by, bw, 52 }, Tx("home.backup.now"), W::Kind::Primary, []() {
-            if (HasUnsavedChanges()) { Sound::Play(Sound::Voice::Info); Ui::ToastShow(Tx("home.backup.need_save"), Ui::Tone::Warn, 3.5f); return; }
-            HomeRun(HOME_BACKUP);
-        }, UiIcons::Id::Floppy);
-        W::Button(Ui::HashStr("home.allbk"), { a.x + 22 + bw + 12, by, bw, 52 }, Tx("home.backup.all"), W::Kind::Neutral,
-                  []() { GoPage(OnSwitchMode::Backups); }, UiIcons::Id::Clock);
-        W::EndBlock();
-
-        W::BeginBlock(b);
-        W::Card(b);
-        W::Eyebrow(b.x + 22, b.y + 18, Tx("tab.phone"), gTheme.faint);
-        const bool srv = HttpServer::IsRunning();
-        const std::string ps = Tx(srv ? "home.web.on" : "home.web.off");
-        W::Pill(b.x + b.w - 22 - W::PillW(ps, true), b.y + 14, ps, srv ? Ui::Tone::Good : Ui::Tone::Neutral, true);
-        if (srv && HasWifi()) {
-            W::Marquee(Ui::HashStr("home.url"), ServerUrl(), b.x + 22, b.y + 46, b.w - 44, gTheme.gold, Font::Title, true);
-            TextLines(Tx("home.web.how"), b.x + 22, b.y + 88, b.w - 44, gTheme.dim, Font::Sm, 2);
-        } else {
-            W::Marquee(Ui::HashStr("home.webstate"), Tx(HasWifi() ? "home.web.stopped" : "home.web.nowifi"), b.x + 22, b.y + 46, b.w - 44, gTheme.text, Font::Row, true);
-            TextLines(Tx(HasWifi() ? "home.web.stopped2" : "home.web.nowifi2"), b.x + 22, b.y + 84, b.w - 44, gTheme.dim, Font::Sm, 2);
-        }
-        W::Button(Ui::HashStr("home.phone"), { b.x + 22, b.y + b.h - 22 - 52, b.w - 44, 52 }, Tx("home.phone.open"), W::Kind::Neutral,
-                  []() { GoPage(OnSwitchMode::Phone); }, UiIcons::Id::Phone);
-        W::EndBlock();
-        y += h + 22;
-    }
-    // Recent activity lives on Phone & PC, where it comes from.
-}
+#include "page_home.inc"
 
 // ── Backups ──────────────────────────────────────────────────────────────────
 static Ui::Id EdBkRowId(int i) { return Ui::IdMix(Ui::HashStr("edbk.row"), (uint32_t)i); }
@@ -1077,6 +975,7 @@ static void PageEditor() {
         static bool sWasOpen = false;
         if (gEditorOpen != sWasOpen) { sWasOpen = gEditorOpen; sEdSavedVisit = false; }
     }
+    if (sEdFocusNext) { Focus::Set(sEdFocusNext); sEdFocusNext = 0; }
     // Coming back from a page with ◀ lands on the place shown, not on its
     // neighbour.
     {

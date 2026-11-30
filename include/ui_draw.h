@@ -177,6 +177,11 @@ void DrawFocusRing(int x, int y, int w, int h, int r = -1);
 void FillCircle(int cx, int cy, int r, SDL_Color c);
 // Any size, anti-aliased by a feathered edge (geometry, no texture).
 void FillDisc(float cx, float cy, float r, SDL_Color c);
+// A convex polygon (n points, x y x y ..., either winding), its edge
+// feathered over about a pixel like FillDisc's.
+void FillConvex(const float* xy, int n, SDL_Color c);
+// A thick line with round ends (a little leg, a speech bubble's tail edge).
+void FillCapsule(float x0, float y0, float x1, float y1, float width, SDL_Color c);
 // A stroked arc; angles in degrees clockwise from twelve o'clock. c1 ≠ c0
 // blends along the arc.
 void StrokeArc(float cx, float cy, float r, float width, float a0, float a1, SDL_Color c0, SDL_Color c1);

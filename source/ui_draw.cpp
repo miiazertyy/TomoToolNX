@@ -1053,6 +1053,53 @@ void FillDisc(float cx, float cy, float r, SDL_Color c) {
     Flush();
 }
 
+void FillConvex(const float* xy, int n, SDL_Color c) {
+    if (n < 3 || c.a == 0) return;
+    c.a = XformAlpha(c.a);
+    const float fe = 0.5f / (XformScale() > 0.01f ? XformScale() : 1.f);   // half a screen pixel
+    // its centre, and which way round it goes
+    float cx = 0, cy = 0, area = 0;
+    for (int i = 0; i < n; i++) {
+        cx += xy[i * 2]; cy += xy[i * 2 + 1];
+        const int j = (i + 1) % n;
+        area += xy[i * 2] * xy[j * 2 + 1] - xy[j * 2] * xy[i * 2 + 1];
+    }
+    cx /= n; cy /= n;
+    const float wind = area >= 0 ? 1.f : -1.f;
+    SDL_Color edge = c; edge.a = 0;
+    const int base = (int)sVerts.size();
+    sVerts.push_back(V(cx, cy, c));
+    for (int i = 0; i < n; i++) {
+        // the corner moved in and out along the mean of its two edges' normals
+        const int p = (i + n - 1) % n, q = (i + 1) % n;
+        const float ax = xy[i * 2] - xy[p * 2], ay = xy[i * 2 + 1] - xy[p * 2 + 1];
+        const float bx = xy[q * 2] - xy[i * 2], by = xy[q * 2 + 1] - xy[i * 2 + 1];
+        const float la = std::max(1e-4f, sqrtf(ax * ax + ay * ay)), lb = std::max(1e-4f, sqrtf(bx * bx + by * by));
+        float nx = (ay / la + by / lb) * wind, ny = (-ax / la - bx / lb) * wind;
+        const float ln = std::max(1e-4f, sqrtf(nx * nx + ny * ny));
+        nx /= ln; ny /= ln;
+        sVerts.push_back(V(xy[i * 2] - nx * fe, xy[i * 2 + 1] - ny * fe, c));
+        sVerts.push_back(V(xy[i * 2] + nx * fe, xy[i * 2 + 1] + ny * fe, edge));
+    }
+    for (int i = 0; i < n; i++) {
+        const int j = (i + 1) % n;
+        const int in0 = base + 1 + i * 2, out0 = in0 + 1, in1 = base + 1 + j * 2, out1 = in1 + 1;
+        sIdx.insert(sIdx.end(), { base, in0, in1, in0, out0, out1, in0, out1, in1 });
+    }
+    Flush();
+}
+
+void FillCapsule(float x0, float y0, float x1, float y1, float width, SDL_Color c) {
+    const float dx = x1 - x0, dy = y1 - y0, l = sqrtf(dx * dx + dy * dy), h = width / 2.f;
+    if (l > 0.01f) {
+        const float nx = -dy / l * h, ny = dx / l * h;
+        const float q[8] = { x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny };
+        FillConvex(q, 4, c);
+    }
+    FillDisc(x0, y0, h, c);
+    FillDisc(x1, y1, h, c);
+}
+
 void StrokeArc(float cx, float cy, float r, float width, float a0, float a1, SDL_Color c0, SDL_Color c1) {
     if (width <= 0 || a1 <= a0) return;
     c0.a = XformAlpha(c0.a); c1.a = XformAlpha(c1.a);

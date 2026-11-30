@@ -53,11 +53,28 @@ folder.
   `MoleColor`; wrinkles are black.
 - The face texture (eyes, eyebrows, mouth, moustache, mole) follows the
   placement of Nintendo's earlier Mii library (FFL, as decompiled in
-  [aboood40091/ffl](https://github.com/aboood40091/ffl)), with the new game's
-  rotation offsets. Lids, lashes and the shine sit in each eye's frame (its
-  `AxisForExpression`), from the eye's defaults moved by the stored values.
+  [aboood40091/ffl](https://github.com/aboood40091/ffl)). An eye turns by
+  `(eyeRotate + 32 - (4 + OffsetRotate)) % 32` x 11.25 degrees, an eyebrow by
+  the same with 6 (the game's `GetRotOffset`, 0x173d58: a base per part plus
+  the part's `OffsetRotate`; FFL's `EYE_ROT_OFFSET`, `EYEBROW_ROT_OFFSET`).
   The mouth turns by `mouthRotate` x 11.25 degrees; with lipstick off (flag
   bit 5) the game draws its no-lip texture, or only its line.
+- Lids, lashes and the shine sit in each eye's frame (game code: eye
+  0x1737d0, shine 0x1733a0, upper and lower lashes 0x175630 and 0x2ffb20,
+  upper and lower lids 0x176010 and 0x2ff640, the quad's matrix 0x171910).
+  Each stored value moves the eye's default (RSDB `MiiEyeAccessoryParam`)
+  and wraps in its range. The eye turns about its inner corner; its axis
+  point (`AxisForExpression`, from that corner) turns with it. A lid or lash
+  is placed from the axis point at `(X/31 - axisX) W, (axisY + Y'/31 - 0.5) H`
+  in the eye's frame (Y' is Y - 5 for upper lids), turned with the eye; it is
+  drawn turned by its own value, stretched by the eye's aspect (`0.12 A +
+  0.64`), then turned with the eye. The shine is not turned with the eye: it
+  sits at `(0.5 - X/32) W, (Y/32 - 0.5) H` from the axis point and turns by
+  its own value (the same way on both sides).
+- A 3D beard is a shell around the jaw: it is laid on the head by depth (the
+  face, mouth and chin in front of it in the middle), with a soft edge where
+  they meet. Stubble's shaved shade is a linear-light colour, blended as the
+  GPU does (a soft darker tan, not a grey band).
 - Make-up, wrinkles and stubble are painted into the head's own texture
   (half the face, mirrored down the middle; game code at 0x175afc): a part is
   a quad anchored on its side toward the middle, stepped out by X and down by

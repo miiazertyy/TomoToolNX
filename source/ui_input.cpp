@@ -26,6 +26,7 @@ bool      sStickAnalog = false;         // the next Poll leaves the left stick o
 // Tappable button hints: drawn this frame (next), tested on the next Poll.
 struct Zone { SDL_Rect r; u64 left, right; };
 std::vector<Zone> sZones, sZonesNext;
+std::vector<SDL_Rect> sShields, sShieldsNext;   // over the hints: taps there stay taps
 SDL_Rect  sFlashRect{ 0, 0, 0, 0 };
 double    sFlashAt = -10;
 u64 KeyButton(const std::string& k) {
@@ -85,11 +86,23 @@ bool TakeTap(SDL_Rect r) {
     return true;
 }
 
+void HideTouch() {
+    Frame& f = sF;
+    f.touching = f.pressed = f.released = f.tap = f.dragging = false;
+    f.dx = f.dy = f.vx = f.vy = 0.f;
+}
+
+void Shield(SDL_Rect r) {
+    if (r.w > 0 && r.h > 0) sShieldsNext.push_back(r);
+}
+
 const Frame& Poll() {
     const double now = Seconds();
     Frame& f = sF;
     sZones.swap(sZonesNext);
     sZonesNext.clear();
+    sShields.swap(sShieldsNext);
+    sShieldsNext.clear();
     f.events.clear();
     f.down = f.held = 0;
     f.stepX = f.stepY = 0;
@@ -190,10 +203,14 @@ const Frame& Poll() {
     }
     f.touching = sDown;
     if (!sDown && !f.released) f.dragging = false;
-    // A tap on a button hint is that button.
+    // A tap on a button hint is that button (unless something is drawn over
+    // the hint there).
     if (f.tap) {
         auto in = [](const SDL_Rect& r, float x, float y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; };
+        bool shielded = false;
+        for (const SDL_Rect& s : sShields) if (in(s, f.startX, f.startY)) { shielded = true; break; }
         for (const Zone& z : sZones) {
+            if (shielded) break;
             if (!in(z.r, f.startX, f.startY) || !in(z.r, f.x, f.y)) continue;
             const bool rightHalf = z.right && f.x >= z.r.x + z.r.w / 2.f;
             const u64 b = rightHalf ? z.right : z.left;

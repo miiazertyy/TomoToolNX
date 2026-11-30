@@ -64,6 +64,10 @@ enum class Id {
     List,       // rows: a menu seen as a list
     PanelClose, // a window with its side panel, ‹: fold the sidebar
     PanelOpen,  // the same, ›: open it again
+    // round 4
+    ChevronUp,
+    CardHalf,   // two cards side by side: half the width
+    CardFull,   // one card across: the whole width
     Count       // not an icon: "none"
 };
 

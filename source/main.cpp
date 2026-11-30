@@ -293,6 +293,8 @@ static bool gDebugUi = false;  // config debug_ui=1: log sounds (and focus) to d
 static std::string gWallpaper = "auto";
 // config side_folded=1: the island's sidebar shows only its icons.
 static bool gSideFolded = false;
+// config home_layout: the cards Home shows, in order (page_editor.inc).
+static std::string gHomeLayout;
 static void DebugFileLog(const char* line) {
     FILE* f = fopen("/switch/TomoToolNX/debug.log", "a");
     if (!f) return;
@@ -5058,6 +5060,7 @@ static void LoadConfig() {
         if (key == "debug_ui")         gDebugUi      = (val == "1");
         if (key == "wallpaper")        gWallpaper    = val.empty() ? std::string("auto") : val;
         if (key == "side_folded")      gSideFolded   = (val == "1");
+        if (key == "home_layout")      gHomeLayout   = val;
         if (key == "accent_color") {
             SDL_Color c;
             if (val == "default")          gAccentCustom = false;
@@ -5123,6 +5126,7 @@ static void SaveConfig() {
     fprintf(f, "music_pick=%s\n",    gMusicPick.c_str());
     fprintf(f, "wallpaper=%s\n",     gWallpaper.c_str());
     fprintf(f, "side_folded=%d\n",   gSideFolded ? 1 : 0);
+    if (!gHomeLayout.empty()) fprintf(f, "home_layout=%s\n", gHomeLayout.c_str());
     if (gDebugUi) fprintf(f, "debug_ui=1\n");
     Sound::SetEnabled(gSoundOn);
     Music::SetEnabled(gMusicOn);
