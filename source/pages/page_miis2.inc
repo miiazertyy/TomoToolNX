@@ -766,6 +766,16 @@ static void MiiSocialPage(int miiIdx, int x, int y, int w, const SDL_Rect& view)
 
 // ── TomodachiShare ───────────────────────────────────────────────────────────
 static bool sShareAsk = false;
+// A Mii picked: ask before it replaces the one chosen in the list. (The 1.x
+// screen's big picture is not fetched: the question does not show it, and
+// its "loading" note only made Replace look as if it were waiting for it.)
+static void ShareAsk(int idx) {
+    if (idx < 0 || idx >= (int)gShareMiis.size()) return;
+    gShareSel = idx;
+    gShareImportSlot = (!gMiis.empty() && gMiiStatsMiiSel >= 0 && gMiiStatsMiiSel < (int)gMiis.size()) ? gMiis[gMiiStatsMiiSel].slot : 1;
+    sShareAsk = true;
+    Motion::Forget(Ui::HashStr("share.ask"));
+}
 static void MiiSharePage(int x, int y, int w, const SDL_Rect& view) {
     SharePump();
     ToastFromMsg(gShareStatusMsg, gShareStatusCol);
@@ -815,7 +825,7 @@ static void MiiSharePage(int x, int y, int w, const SDL_Rect& view) {
         Focus::Node n;
         n.id = id; n.r = { r.x - 5, r.y - 5, r.w + 10, r.h + 10 }; n.radius = 22; n.hint = Tx("hint.open");
         const int idx = i;
-        n.press = [idx]() { gShareSel = idx; ShareOpenDetail(); sShareAsk = true; Motion::Forget(Ui::HashStr("share.ask")); };
+        n.press = [idx]() { ShareAsk(idx); };
         n.flags = (uint16_t)(Focus::Ring | (i == 0 ? Focus::Default : 0));
         Focus::Add(std::move(n));
         if (r.y + r.h < v2.y || r.y > v2.y + v2.h) continue;
@@ -838,15 +848,18 @@ static void MiiSharePage(int x, int y, int w, const SDL_Rect& view) {
     if (sShareAsk && gShareSel >= 0 && gShareSel < (int)gShareMiis.size()) {
         const auto& m = gShareMiis[gShareSel];
         const std::string target = gMiiStatsMiiSel < (int)gMiis.size() ? gMiis[gMiiStatsMiiSel].name : std::string("?");
+        // Every Mii listed has a file to download (the list asks for those);
+        // only one its maker locked against copies cannot be taken.
+        const bool can = m.fromSav && m.allowCopying;
         W::Dialog(Ui::HashStr("share.ask"), UiIcons::Id::Download, Ui::Tone::Warn, TokenFill(Tx("mii.share.ask"), "{name}", m.name),
-                  TokenFill(Tx("mii.share.ask.body"), "{name}", target),
+                  m.allowCopying ? TokenFill(Tx("mii.share.ask.body"), "{name}", target) : Tx("mii.share.locked"),
                   { { Tx("picker.cancel"), W::Kind::Neutral, []() { sShareAsk = false; ShareCloseDetail(); } },
                     { Tx("mii.import.go"), W::Kind::Primary, []() {
                         sShareAsk = false;
                         if (!gMiis.empty() && gMiiStatsMiiSel < (int)gMiis.size()) gShareImportSlot = gMiis[gMiiStatsMiiSel].slot;
                         ShareDoImport();
                         ShareCloseDetail();
-                    }, (bool)m.allowCopying || m.fromSav } },
+                    }, can } },
                   0, []() { sShareAsk = false; ShareCloseDetail(); }, Tx("hint.cancel"));
     }
 }

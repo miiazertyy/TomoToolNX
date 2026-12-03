@@ -877,6 +877,7 @@ mii.share.sort.likes = Plus aimés
 mii.share.sort.old = Plus anciens
 mii.share.ask = Utiliser {name} ?
 mii.share.ask.body = Il remplace {name} sur votre île. Rien n'est écrit avant l'enregistrement.
+mii.share.locked = Son créateur n'autorise pas les copies de ce Mii.
 mii.delete = Supprimer ce Mii
 mii.delete.ask = Supprimer {name} ?
 mii.delete.ask.body = Le Mii quitte l'île pour de bon une fois enregistré. Ses relations et sa maison sont nettoyées aussi.

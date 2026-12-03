@@ -2909,6 +2909,14 @@ static void ShareParseListJson(const std::string& s) {
             size_t uS, uE;
             if (ShareJsonFindKey(s, vS, vE, "name", uS, uE)) { size_t pp = uS; ShareJsonReadString(s, pp, m.author); }
         }
+        // The list says nothing per Mii about a file to download: when it was
+        // asked for Miis from save files only (isFromSaveFile=true), each one
+        // has its .ltd.
+        m.fromSav = gShareFromSavOnly;
+        // allowedCopying is null for Switch Miis (the game has no such flag);
+        // only an explicit false (a 3DS / Wii U Mii its maker locked) refuses.
+        m.allowCopying = true;
+        if (ShareJsonFindKey(s, objStart, objEnd, "allowedCopying", vS, vE) && s.compare(vS, 5, "false") == 0) m.allowCopying = false;
         if (m.id > 0) gShareMiis.push_back(std::move(m));
     }
     size_t tS, tE;

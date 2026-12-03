@@ -910,6 +910,7 @@ mii.share.sort.likes = 人気順
 mii.share.sort.old = 古い順
 mii.share.ask = {name} を使いますか?
 mii.share.ask.body = あなたの島の {name} と入れ替わります。保存するまで書き込まれません。
+mii.share.locked = このMiiの作者はコピーを許可していません。
 mii.delete = このMiiを削除
 mii.delete.ask = {name} を削除しますか?
 mii.delete.ask.body = 保存するとこのMiiは島から去ります。関係と家も整理されます。

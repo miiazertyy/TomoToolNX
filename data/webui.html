@@ -11455,7 +11455,8 @@ function renderBrowseDetail(){
   const selImgUrl='/api/share/image?id='+encodeURIComponent(d.id)+'&type='+imgs[selIdx].t;
   const author=info.user&&info.user.name?esc(info.user.name):'?';
   const tags=Array.isArray(info.tags)?info.tags:[];
-  const allowCopy=info.allowedCopying===true;
+  // null for Switch Miis (the game has no such flag): only an explicit false is a lock
+  const allowCopy=info.allowedCopying!==false;
   const isFromSav=info.isFromSaveFile===true;
   const fmtDate=v=>{try{return new Date(v).toLocaleDateString();}catch(_){return v||''}};
 

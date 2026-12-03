@@ -868,6 +868,7 @@ mii.share.sort.likes = 最受欢迎
 mii.share.sort.old = 最早
 mii.share.ask = 使用 {name}？
 mii.share.ask.body = 它会替换你岛上的 {name}。保存前不会写入。
+mii.share.locked = 这个 Mii 的作者不允许复制。
 mii.delete = 删除此 Mii
 mii.delete.ask = 删除 {name}？
 mii.delete.ask.body = 保存后此 Mii 将永久离开岛屿，其关系和住所也会一并清理。

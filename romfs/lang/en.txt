@@ -915,6 +915,7 @@ mii.share.sort.likes = Most liked
 mii.share.sort.old = Oldest
 mii.share.ask = Use {name}?
 mii.share.ask.body = It replaces {name} on your island. Nothing is written until you save.
+mii.share.locked = Its maker does not allow copies of this Mii.
 mii.delete = Delete this Mii
 mii.delete.ask = Delete {name}?
 mii.delete.ask.body = The Mii leaves the island for good once you save. Its relations and house are cleaned up too.

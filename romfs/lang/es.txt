@@ -868,6 +868,7 @@ mii.share.sort.likes = Más gustados
 mii.share.sort.old = Más antiguos
 mii.share.ask = ¿Usar a {name}?
 mii.share.ask.body = Sustituye a {name} en tu isla. No se escribe nada hasta que guardes.
+mii.share.locked = Su creador no permite copias de este Mii.
 mii.delete = Eliminar este Mii
 mii.delete.ask = ¿Eliminar a {name}?
 mii.delete.ask.body = El Mii deja la isla para siempre al guardar. Sus relaciones y su casa también se limpian.

@@ -868,6 +868,7 @@ mii.share.sort.likes = Популярные
 mii.share.sort.old = Старые
 mii.share.ask = Использовать {name}?
 mii.share.ask.body = Он заменит {name} на вашем острове. Ничего не записывается до сохранения.
+mii.share.locked = Автор этого Mii не разрешает его копировать.
 mii.delete = Удалить этого Mii
 mii.delete.ask = Удалить {name}?
 mii.delete.ask.body = После сохранения Mii навсегда покинет остров. Его связи и дом тоже будут очищены.
