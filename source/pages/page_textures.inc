@@ -316,7 +316,8 @@ static void TexGrid(int top) {
     }, sEdW - searchW - 12 - gridW - 10, chipArt);
     // Every texture at once (Y does the same).
     W::Button(Ui::HashStr("tex.overview"), { sEdX + sEdW - searchW - 10 - gridW, top + 2, gridW, 52 }, std::string(), W::Kind::Neutral,
-              []() { TexOpenOverview(); }, UiIcons::Id::Grid, !gFilteredEntries.empty());
+              []() { TexOpenOverview(); }, UiIcons::Id::Grid, !gFilteredEntries.empty(), 0,
+              Tx(gEntries.empty() ? "tex.none" : "ugc.no.matches"));
     if (gUgcFilter.empty()) {
         W::Button(Ui::HashStr("tex.search"), { sEdX + sEdW - 56, top + 2, 56, 52 }, std::string(), W::Kind::Neutral, []() {
             std::string q = ShowKeyboard(Tx("tex.search.guide"), gUgcFilter, 30);

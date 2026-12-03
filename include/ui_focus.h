@@ -27,7 +27,8 @@ inline Id IdMix(Id a, uint32_t b) { return (a ^ (b * 0x9e3779b1u + 0x7f4a7c15u +
 namespace Focus {
 
 enum Flag : uint16_t {
-    Disabled = 1 << 0,   // drawn, but the highlight skips it
+    Disabled = 1 << 0,   // drawn, but the highlight skips it; a tap on it
+                         // shakes it (Motion::Deny) and shows its `why`
     AdjustX  = 1 << 1,   // ◀ ▶ change its value instead of moving the highlight
     Default  = 1 << 2,   // where the highlight lands when a page or a sheet opens
     OwnSound = 1 << 3,   // its press plays its own sound (switches)
@@ -46,6 +47,7 @@ struct Node {
     std::function<void(int)> adjust;      // ◀ -1 / ▶ +1 (AdjustX)
     std::function<void(int, int)> move;   // Capture: dx, dy
     std::string hint;                     // what A does, for the hint bar
+    std::string why;                      // Disabled: why it cannot be used now (a toast on a tap)
     // AdjustX nodes: a tap inside `ctl` steps the value instead of pressing:
     // left of `pivot` (default: the middle of ctl) is -1, right of it +1.
     // Within `dead` px around the pivot a tap presses as usual.

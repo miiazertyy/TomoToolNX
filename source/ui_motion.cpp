@@ -45,7 +45,7 @@ float Linear(const Stop (&s)[N], float t) {
     return s[N - 1].y;
 }
 
-struct Fx { double press = -1; double seen = -1; uint64_t usedFrame = 0; };
+struct Fx { double press = -1; double seen = -1; double deny = -1; uint64_t usedFrame = 0; };
 std::unordered_map<uint32_t, Fx> sFx;
 }  // namespace
 
@@ -147,6 +147,21 @@ float PressScale(uint32_t id) {
     // keyframes: 0.96 at 0, 1.012 at 0.55, 1 at 1, ease-out between
     if (t < 0.55f) return 0.96f + (1.012f - 0.96f) * Ease(Curve::EaseOut, t / 0.55f);
     return 1.012f + (1.f - 1.012f) * Ease(Curve::EaseOut, (t - 0.55f) / 0.45f);
+}
+void Deny(uint32_t id) {
+    Fx& f = sFx[id];
+    f.deny = sNow;
+    f.usedFrame = sFrame;
+}
+float DenyShift(uint32_t id) {
+    auto it = sFx.find(id);
+    if (it == sFx.end() || it->second.deny < 0 || Reduced()) return 0.f;
+    it->second.usedFrame = sFrame;
+    const float t = (float)((sNow - it->second.deny) / 0.42);
+    if (t >= 1.f) { it->second.deny = -1; return 0.f; }
+    // three swings, each smaller than the one before
+    const float fade = (1.f - t) * (1.f - t);
+    return 7.f * fade * sinf(t * 6.2831853f * 3.f);
 }
 double FirstSeen(uint32_t id) {
     Fx& f = sFx[id];

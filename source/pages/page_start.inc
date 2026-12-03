@@ -268,7 +268,7 @@ static void DoDeleteBackup(int idx) {
     if (idx < 0 || idx >= (int)gRestoreList.size()) return;
     BackupService::ForgetInfo(gRestoreList[idx]);
     const bool ok = BackupService::DeleteBackupAt(gRestoreList[idx]);
-    if (!ok) { Sound::Play(Sound::Voice::Err); return; }
+    if (!ok) { Sound::Play(Sound::Voice::Err); Ui::ToastShow(Tx("restore.toast.delfail"), Ui::Tone::Bad, 4.f); return; }
     Sound::Play(Sound::Voice::Delete);
     gRestoreList = BackupService::ListBackups(gRestorePickerUid);
     RefreshBackupCounts(true);
@@ -673,6 +673,9 @@ static std::vector<std::string> NotesLines(const std::string& md, int maxLines) 
 
 static void PageUpdateAvailable() {
     const Updater::State st = Updater::GetState();
+    // Looking again (Update now on a release without its file) found nothing
+    // newer: the release is gone, and there is nothing to offer.
+    if (st == Updater::State::NoUpdate) { Ui::ToastShow(Tx("update.state.current"), Ui::Tone::Good); gScreen = Screen::UserPick; }
     const bool dev = Updater::IsDevBuild();
     // The news: the game's studio on a screen at the top, with its title
     // and the new version on a ribbon; the notes read as the headlines.
@@ -682,11 +685,19 @@ static void PageUpdateAvailable() {
     const int notesH = notes.empty() ? 0 : 38 + (int)notes.size() * lh + 6;
     const int bannerH = 164;
     const int lift = art ? 14 + bannerH + 36 - 136 : 0;   // how much lower the title sits
-    // What sits above the buttons (the download's bar, the ready note, the
-    // development build's note or an error) gets its own room, so it never
-    // runs into them.
+    // What sits above the buttons (the download's bar, the ready note, or a
+    // line saying what stands in the way) gets its own room, so it never runs
+    // into them. Update now is never greyed out: whatever is in the way is
+    // said here, and pressing it deals with it (a release without its file
+    // yet is checked again, and downloaded once the file is there).
     const int cardW = 760;
-    const std::string idleNote = dev ? Tx("update.dev.note") : Updater::GetError();
+    const std::string err = Updater::GetError();
+    std::string idleNote;
+    SDL_Color noteCol = gTheme.faint;
+    if (st == Updater::State::Checking)  { idleNote = Tx("update.checking"); noteCol = gTheme.dim; }
+    else if (!err.empty())               { idleNote = err; noteCol = gTheme.red; }
+    else if (!Updater::HasDownload())    { idleNote = Tx("update.nofile"); noteCol = gTheme.warn; }
+    else if (dev)                        idleNote = Tx("update.dev.note");
     const int noteLines = idleNote.empty() ? 0 : (int)Ui::WrapLines(idleNote, Font::Body, cardW - 120, 2).size();
     const int aboveH = st == Updater::State::Downloading ? 76
                      : st == Updater::State::Ready ? 2 * lh + 26
@@ -739,7 +750,11 @@ static void PageUpdateAvailable() {
     }
     // Where the update stands, and what can be done.
     const int by = c.y + c.h - 30 - 56, bw = 240, gap = 16;
-    auto later = []() { if (Updater::GetState() == Updater::State::Downloading) Updater::CancelDownload(); gScreen = Screen::UserPick; };
+    auto later = []() {
+        const Updater::State s = Updater::GetState();
+        if (s == Updater::State::Downloading || s == Updater::State::Checking) Updater::CancelDownload();
+        gScreen = Screen::UserPick;
+    };
     if (st == Updater::State::Downloading) {
         const float p = Updater::GetProgress();
         const double total = Updater::GetDownloadSize() / 1048576.0;
@@ -756,10 +771,12 @@ static void PageUpdateAvailable() {
                   Focus::Default);
     } else {
         if (noteLines)
-            Ui::TextBlockC(idleNote, SCREEN_W / 2, by - 16 - noteLines * lh, c.w - 120, dev ? gTheme.faint : gTheme.red, Font::Body, 2, 2);
+            Ui::TextBlockC(idleNote, SCREEN_W / 2, by - 16 - noteLines * lh, c.w - 120, noteCol, Font::Body, 2, 2);
         W::Button(Ui::HashStr("upd.later"), { SCREEN_W / 2 - gap / 2 - bw, by, bw, 56 }, Tx("update.later"), W::Kind::Neutral, later);
-        W::Button(Ui::HashStr("upd.go"), { SCREEN_W / 2 + gap / 2, by, bw, 56 }, Tx("update.now"), W::Kind::Primary,
-                  []() { Updater::StartDownload(); }, UiIcons::Id::Download, Updater::CanInstall(), Focus::Default);
+        const bool looking = st == Updater::State::Checking;
+        W::Button(Ui::HashStr("upd.go"), { SCREEN_W / 2 + gap / 2, by, bw, 56 }, Tx(looking ? "update.state.checking" : "update.now"),
+                  W::Kind::Primary, []() { Updater::StartDownload(); }, looking ? UiIcons::Id::Clock : UiIcons::Id::Download, true,
+                  Focus::Default);
     }
     W::EndBlock();
     Focus::SetBaseBack(later, Tx("update.later"));
@@ -842,7 +859,7 @@ static void PageNoSave() {
     W::Button(Ui::HashStr("ns.back"), { SCREEN_W / 2 - gap / 2 - bw, by, bw, 56 }, Tx("hint.back"), W::Kind::Neutral,
               []() { gScreen = Screen::UserPick; });
     W::Button(Ui::HashStr("ns.create"), { SCREEN_W / 2 + gap / 2, by, bw, 56 }, Tx("islandgen.create"), W::Kind::Primary,
-              []() { CreateIslandHere(); }, UiIcons::Id::Sparkle, !noSeed, Focus::Default);
+              []() { CreateIslandHere(); }, UiIcons::Id::Sparkle, !noSeed, Focus::Default, Tx("islandgen.no_seed"));
     W::EndBlock();
     Focus::SetBaseBack([]() { Sound::Play(Sound::Voice::Release); gScreen = Screen::UserPick; }, Tx("hint.back"));
 }

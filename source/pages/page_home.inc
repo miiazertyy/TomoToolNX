@@ -250,15 +250,18 @@ static void HomeStats(SDL_Rect r) {
 static void HomeActions(SDL_Rect r) {
     W::Card(r);
     const bool unsaved = HasUnsavedChanges();
-    struct Act { const char* key; UiIcons::Id icon; W::Kind kind; bool on; std::function<void()> fn; };
+    // Only Save is ever greyed (nothing to save, and a tap says so); the rest
+    // always go somewhere. (All Miis with no Miis opens the Miis page, where
+    // one can be made.)
+    struct Act { const char* key; UiIcons::Id icon; W::Kind kind; bool on; std::function<void()> fn; const char* why = nullptr; };
     const Act acts[] = {
         { unsaved ? "ed.save" : "home.saved", unsaved ? UiIcons::Id::Floppy : UiIcons::Id::Check, unsaved ? W::Kind::Primary : W::Kind::Soft, unsaved,
-          []() { SaveNow(); } },
+          []() { SaveNow(); }, "save.nothing" },
         { "home.backup.now", UiIcons::Id::Clock, W::Kind::Neutral, true, []() {
               if (HasUnsavedChanges()) { Sound::Play(Sound::Voice::Info); Ui::ToastShow(Tx("home.backup.need_save"), Ui::Tone::Warn, 3.5f); return; }
               HomeRun(HOME_BACKUP);
           } },
-        { "home.act.miis", UiIcons::Id::Grid, W::Kind::Neutral, !gMiis.empty(), []() { GoPage(OnSwitchMode::MiiStats); MiiOpenOverview(); } },
+        { "home.act.miis", UiIcons::Id::Grid, W::Kind::Neutral, true, []() { GoPage(OnSwitchMode::MiiStats); if (!gMiis.empty()) MiiOpenOverview(); } },
         { "map.explore", UiIcons::Id::Map, W::Kind::Neutral, true, []() { GoPage(OnSwitchMode::Map); sEdFocusNext = Ui::HashStr("map.canvas"); } },
         { "home.act.qr", UiIcons::Id::Phone, W::Kind::Neutral, true, []() {
               GoPage(OnSwitchMode::Phone);
@@ -269,7 +272,8 @@ static void HomeActions(SDL_Rect r) {
     const int bw = (r.w - 2 * pad - (n - 1) * gap) / n, bh = 54;
     for (int i = 0; i < n; i++) {
         const SDL_Rect b{ r.x + pad + i * (bw + gap), r.y + (r.h - bh) / 2, bw, bh };
-        W::Button(Ui::IdMix(Ui::HashStr("home.act"), (uint32_t)i), b, Tx(acts[i].key), acts[i].kind, acts[i].fn, acts[i].icon, acts[i].on);
+        W::Button(Ui::IdMix(Ui::HashStr("home.act"), (uint32_t)i), b, Tx(acts[i].key), acts[i].kind, acts[i].fn, acts[i].icon, acts[i].on, 0,
+                  acts[i].why ? Tx(acts[i].why) : std::string());
     }
 }
 
@@ -430,7 +434,7 @@ static void HomeSpotlight(SDL_Rect r) {
         W::Button(Ui::HashStr("home.spot.open"), { tx, by, std::min(260, tw - 64), 52 }, TokenFill(Tx("home.spot.open"), "{name}", name), W::Kind::Soft, open,
                   UiIcons::Id::Users);
         W::Button(Ui::HashStr("home.spot.other"), { tx + std::min(260, tw - 64) + 12, by, 52, 52 }, std::string(), W::Kind::Neutral, other,
-                  UiIcons::Id::RotateRight, gMiis.size() > 1);
+                  UiIcons::Id::RotateRight, gMiis.size() > 1, 0, Tx("home.spot.only"));
     } else {
         // the name, its level, the buttons: kept clear of each other
         const int by = r.y + r.h - 16 - 48, bw = r.w - 44 - 60;
@@ -440,7 +444,7 @@ static void HomeSpotlight(SDL_Rect r) {
         W::Button(Ui::HashStr("home.spot.open"), { r.x + 22, by, bw, 48 }, TokenFill(Tx("home.spot.open"), "{name}", name), W::Kind::Soft, open,
                   UiIcons::Id::Users);
         W::Button(Ui::HashStr("home.spot.other"), { r.x + 22 + bw + 12, by, 48, 48 }, std::string(), W::Kind::Neutral, other,
-                  UiIcons::Id::RotateRight, gMiis.size() > 1);
+                  UiIcons::Id::RotateRight, gMiis.size() > 1, 0, Tx("home.spot.only"));
     }
 }
 
@@ -546,14 +550,14 @@ static void HomeCustomizeSheet() {
         if (ry + rowH < view.y || ry > view.y + view.h) continue;
         int bx = row.x + row.w + 10;
         const int by = ry + (rowH - 6 - btn) / 2;
-        // its width
+        // its width (it can be set while the card is off too: it is kept)
         if (sizeW) {
             W::Button(Ui::IdMix(Ui::HashStr("home.cust.size"), (uint32_t)wi), { bx, by, sizeW, btn }, Tx(hs.half ? "home.cust.half" : "home.cust.full"),
                       W::Kind::Soft, [wi]() {
                           for (auto& s : sHomeSlots) if (s.w == wi) s.half = !s.half;
                           HomeSaveSlots();
                           Sound::Play(Sound::Voice::Select);
-                      }, hs.half ? UiIcons::Id::CardHalf : UiIcons::Id::CardFull, hs.on, Focus::OwnSound);
+                      }, hs.half ? UiIcons::Id::CardHalf : UiIcons::Id::CardFull, true, Focus::OwnSound);
         }
         bx += sizeSlot + 10;
         // up, down: the highlight goes with the card

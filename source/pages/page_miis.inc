@@ -143,7 +143,7 @@ static void MiiList(int top) {
     W::Button(kMiiNewId, { x, top, w - 60, 50 }, Tx("mii.new"), W::Kind::Soft, []() { TDoCreateBlankMii(0); W::Arrive(false); },
               UiIcons::Id::Plus);
     W::Button(Ui::HashStr("mii.overview"), { x + w - 50, top, 50, 50 }, std::string(), W::Kind::Neutral, []() { MiiOpenOverview(); },
-              UiIcons::Id::Grid, !gMiis.empty());
+              UiIcons::Id::Grid, !gMiis.empty(), 0, Tx("home.spot.none"));
     const SDL_Rect view{ x - 6, top + 62, w + 12, SCREEN_H - 62 - (top + 62) };
     const int rowH = 68;
     Focus::BeginScroll(Ui::HashStr("mii.list"), view, sMiiListScroll);

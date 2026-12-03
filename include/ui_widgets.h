@@ -99,8 +99,12 @@ void RowSwatches(Id id, SDL_Rect r, const RowText& t, const SDL_Color* colors, i
 
 // ── Things to press ──────────────────────────────────────────────────────────
 enum class Kind { Neutral, Primary, Danger, Soft };
+// Greyed out (`enabled` false) only when the button truly cannot do anything
+// now; `why` says so when it is tapped (Focus::Node::why). A button whose
+// action can explain itself stays enabled and explains when pressed.
 void Button(Id id, SDL_Rect r, const std::string& label, Kind kind, std::function<void()> press,
-            UiIcons::Id icon = UiIcons::Id::Count, bool enabled = true, uint16_t flags = 0);
+            UiIcons::Id icon = UiIcons::Id::Count, bool enabled = true, uint16_t flags = 0,
+            const std::string& why = std::string());
 // A row of choices with a gliding highlight and optional counts. `icons`, when
 // given, puts the game's art in front of each label (Art::Id::Count: none).
 void Chips(Id id, int x, int y, const std::vector<std::pair<std::string, int>>& items, int selected,

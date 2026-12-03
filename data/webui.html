@@ -2318,6 +2318,7 @@ const LOCALES = {
     'btn.delete':'Delete',
     'btn.cancel':'Cancel',
     'ugc.noSelection':'Pick a texture from the list',
+    'ugc.ltdItemsOnly':'Only items can be exported as .ltd, not Face Paint.',
     'ugc.search':'Search…',
     'matte.custom':'Custom color',
     'social.title':'Social graph',
@@ -2709,6 +2710,7 @@ const LOCALES = {
     'btn.delete':'Supprimer',
     'btn.cancel':'Annuler',
     'ugc.noSelection':'Choisissez une texture dans la liste',
+    'ugc.ltdItemsOnly':'Seuls les objets s\'exportent en .ltd, pas le Maquillage.',
     'ugc.search':'Rechercher…',
     'matte.custom':'Couleur au choix',
     'social.title':'Réseau d\'amis',
@@ -3100,6 +3102,7 @@ const LOCALES = {
     'btn.delete':'Eliminar',
     'btn.cancel':'Cancelar',
     'ugc.noSelection':'Elige una textura de la lista',
+    'ugc.ltdItemsOnly':'Solo los objetos se pueden exportar como .ltd, no la Pintura facial.',
     'ugc.search':'Buscar…',
     'matte.custom':'Color a elegir',
     'social.title':'Red de amigos',
@@ -3500,6 +3503,7 @@ const LOCALES = {
     'btn.delete':'Löschen',
     'btn.cancel':'Abbrechen',
     'ugc.noSelection':'Wählen Sie eine Textur aus der Liste',
+    'ugc.ltdItemsOnly':'Nur Gegenstände lassen sich als .ltd exportieren, keine Gesichtsbemalung.',
     'ugc.search':'Suchen…',
     'matte.custom':'Eigene Farbe',
     'social.title':'Beziehungsnetz',
@@ -3900,6 +3904,7 @@ const LOCALES = {
     'btn.delete':'Удалить',
     'btn.cancel':'Отмена',
     'ugc.noSelection':'Выберите текстуру в списке',
+    'ugc.ltdItemsOnly':'В .ltd можно экспортировать только предметы, не боди-арт.',
     'ugc.search':'Поиск…',
     'matte.custom':'Свой цвет',
     'social.title':'Сеть отношений',
@@ -4300,6 +4305,7 @@ const LOCALES = {
     'btn.delete':'删除',
     'btn.cancel':'取消',
     'ugc.noSelection':'从列表中选择一个纹理',
+    'ugc.ltdItemsOnly':'只有物品可以导出为 .ltd，面绘不行。',
     'ugc.search':'搜索…',
     'matte.custom':'自定义颜色',
     'social.title':'社交关系图',
@@ -4700,6 +4706,7 @@ const LOCALES = {
     'btn.delete':'削除',
     'btn.cancel':'キャンセル',
     'ugc.noSelection':'リストからテクスチャを選んでください',
+    'ugc.ltdItemsOnly':'.ltd で書き出せるのはアイテムだけです（フェイスペイントは不可）。',
     'ugc.search':'検索…',
     'matte.custom':'カスタム色',
     'social.title':'人間関係マップ',
@@ -5360,7 +5367,8 @@ function mapSetTool(tool) {
     if (cv) cv.classList.remove('placing');
   }
   const placeBtn = document.getElementById('map-place-btn');
-  if (placeBtn) placeBtn.disabled = !mapState.loaded || tool !== 'select';
+  // (+ Object works from any tool: it switches to Select itself)
+  if (placeBtn) placeBtn.disabled = !mapState.loaded;
   renderMapInspector();
   mapDrawCanvas();
   mapUpdateHud();
@@ -5749,7 +5757,7 @@ function mapOnShow() {
     const png = document.getElementById('map-png-btn');
     if (png) png.disabled = false;
     const placeBtn = document.getElementById('map-place-btn');
-    if (placeBtn) placeBtn.disabled = mapState.tool !== 'select';
+    if (placeBtn) placeBtn.disabled = false;
   }
   if (mapState.loaded) {
     mapUpdateZoomLabel(); mapUpdateUndoButtons();
@@ -5915,7 +5923,7 @@ async function loadMap() {
     mapHist.undo.length = 0; mapHist.redo.length = 0;
     mapEnsurePaintTiles();
     document.getElementById('map-apply-btn').disabled = true;
-    document.getElementById('map-place-btn').disabled = mapState.tool !== 'select';
+    document.getElementById('map-place-btn').disabled = false;
     document.getElementById('map-png-btn').disabled = false;
     mapUpdateUndoButtons();
     mapUpdateZoomLabel();
@@ -6404,15 +6412,18 @@ function renderList(){
   const filtered=(q.length>0)||(kindSel>=0);
   if(hdr)hdr.textContent=filtered?(shown+' / '+entries.length+' textures'):(entries.length+' textures');
 }
+// The buttons that work on the picked texture: usable while one is picked, and
+// all greyed out (with the panel's preview put away) once none is, so none of
+// them is left looking usable while doing nothing. (Export .ltd on a texture
+// that is not an item, face paint, says so when pressed.)
+function texSelButtons(e){
+  ['btn-import','btn-export','btn-export-ltd','btn-removebg','btn-find','btn-ugc-delete'].forEach(id=>{const b=document.getElementById(id);if(b)b.disabled=!e;});
+  const p=document.getElementById('panel-ugc');if(p)p.classList.toggle('has-sel',!!e);
+}
 async function selectEntry(e){
   selected=e;
   document.querySelectorAll('#list .entry').forEach((el,i)=>el.classList.toggle('active',entries[i].stem===e.stem));
-  document.getElementById('btn-import').disabled=false;
-  document.getElementById('btn-export').disabled=false;
-  document.getElementById('btn-export-ltd').disabled=(ugcKindFromStem(e.stem)<0);
-  document.getElementById('btn-removebg').disabled=false;
-  document.getElementById('btn-find').disabled=false;
-  document.getElementById('btn-ugc-delete').disabled=false;
+  texSelButtons(e);
   document.getElementById('placeholder').style.display='none';
   document.getElementById('preview-img').style.display='none';
   document.getElementById('info-bar').textContent='';
@@ -6423,7 +6434,7 @@ async function selectEntry(e){
   img.src='/api/preview?stem='+encodeURIComponent(e.stem)+'&t='+Date.now();
 }
 function doExport(){if(!selected)return;const a=document.createElement('a');a.href='/api/export?stem='+encodeURIComponent(selected.stem);a.download=selected.stem+'.png';a.click();setStatus('exported','ok');}
-function doExportLtd(){if(!selected)return;const k=ugcKindFromStem(selected.stem);if(k<0){setStatus('not a UGC item','err');return;}const a=document.createElement('a');a.href='/api/ugc/itemexport?stem='+encodeURIComponent(selected.stem);a.download=selected.stem+UGC_ITEM_EXTS[k];a.click();setStatus('exported .ltd','ok');}
+function doExportLtd(){if(!selected)return;const k=ugcKindFromStem(selected.stem);if(k<0){setStatus(t('ugc.ltdItemsOnly'),'err');return;}const a=document.createElement('a');a.href='/api/ugc/itemexport?stem='+encodeURIComponent(selected.stem);a.download=selected.stem+UGC_ITEM_EXTS[k];a.click();setStatus('exported .ltd','ok');}
 function doImport(){if(!selected)return;document.getElementById('file-input').click();}
 async function doRemoveBg(){if(!selected)return;showSpinner('removing background... (~30s)');const d=await(await fetch('/api/removebg?stem='+encodeURIComponent(selected.stem),{method:'POST'})).json();modalClose();if(d.ok){setStatus('background removed','ok');await loadList();const fresh=entries.find(e=>e.stem===selected.stem);if(fresh)selectEntry(fresh);}else setStatus('failed: '+d.error,'err');}
 // ── Encoder / BC1 mode / Fit / Matte ──────────────────────────────────────────
@@ -6780,7 +6791,10 @@ async function doUgcDelete(){
     if(!j || !j.ok){setStatus('failed: '+(j&&j.error||'unknown'),'err');return;}
     setStatus(stem + ' deleted','ok');
     selected = null;
-    document.getElementById('btn-ugc-delete').disabled = true;
+    texSelButtons(null);
+    const ph=document.getElementById('placeholder');if(ph){ph.style.display='';ph.textContent=t('ugc.noSelection');}
+    const pi=document.getElementById('preview-img');if(pi)pi.style.display='none';
+    const ib=document.getElementById('info-bar');if(ib)ib.textContent='';
     await loadList();
   }catch(e){setStatus('failed: '+e.message,'err');}
 }
@@ -7218,6 +7232,22 @@ function setAnyEnumAt(entries,hash,idx,val){const e=findE(entries,hash);if(!e||!
 function arrSize(entries,hash){const e=findE(entries,hash);if(!e||!e.payload||e.payload.length<4)return 0;return new DataView(e.payload.buffer,e.payload.byteOffset,4).getUint32(0,true);}
 
 // ── Load / apply ─────────────────────────────────────────────────────────────
+// A save is in: its tab is drawn and its buttons (Import, Export, Delete,
+// Apply) become usable. loadSave does it, and so does a tab opened over a save
+// the dashboard fetched on its own (autoLoadOne), which before showed every
+// button greyed out over a save that was already there.
+function saveTake(which){
+  if(which==='player'){if(!savPlayer)return;renderPlayerFields();}
+  else{
+    if(!savMii)return;
+    renderMiiSlots();renderMiiSubTab();
+    ['btn-mii-import','btn-mii-export','btn-mii-delete'].forEach(id=>{const b=document.getElementById(id);if(b)b.disabled=false;});
+    renderIslandVibeChip();
+  }
+  const ap=document.getElementById('save-apply-'+which);if(ap)ap.disabled=false;
+  saveTake.shown[which]=true;
+}
+saveTake.shown={};
 async function loadSave(which){
   setSaveStatus(which,'loading...','info');
   try{
@@ -7225,20 +7255,15 @@ async function loadSave(which){
     if(!r.ok)throw new Error('HTTP '+r.status);
     const buf=await r.arrayBuffer();
     const sav=parseSav(buf);
-    if(which==='player'){savPlayer=sav;renderPlayerFields();}
-    else{
-      savMii=sav;renderMiiSlots();renderMiiSubTab();
-      document.getElementById('btn-mii-import').disabled=false;
-      document.getElementById('btn-mii-export').disabled=false;
-      document.getElementById('btn-mii-delete').disabled=false;
-      renderIslandVibeChip();
+    if(which==='player')savPlayer=sav; else savMii=sav;
+    saveTake(which);
+    if(which!=='player'){
       // Best-effort: pull Map.sav too so the housing tab can show house names.
       // Failures are silent - housing falls back to "House #N".
       fetch('/api/save/download?file=map').then(r=>r.ok?r.arrayBuffer():null).then(buf=>{
         if(!buf)return; try{savMap=parseSav(buf);renderMiiSubTab();}catch(_){}
       }).catch(()=>{});
     }
-    document.getElementById('save-apply-'+which).disabled=false;
     setSaveStatus(which,'loaded','ok');
   }catch(e){setSaveStatus(which,'error: '+e.message,'err');}
 }
@@ -12550,8 +12575,10 @@ const TTSound = (function () {
     }, function () { const p = $("#panel-ugc"); if (p) p.classList.add("has-sel"); });
     wrap("switchTab", function (name) {
       setWall();
-      if (name === "miistats" && !savMii) window.loadSave("mii");
-      if (name === "player" && !savPlayer) window.loadSave("player");
+      // (a save the dashboard already fetched is taken as loaded: the tab is
+      // drawn and its buttons usable, instead of greyed out over it)
+      if (name === "miistats") { if (!savMii) window.loadSave("mii"); else if (!saveTake.shown.mii) saveTake("mii"); }
+      if (name === "player") { if (!savPlayer) window.loadSave("player"); else if (!saveTake.shown.player) saveTake("player"); }
       if (name === "map" && !mapState.loaded && !mapState.loading && typeof loadMap === "function") loadMap();
       updateBar();
     });

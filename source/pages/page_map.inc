@@ -1047,10 +1047,11 @@ static void MapToolbar(int x, int y, int maxW) {
     bx += addW + 16;
     const int undoX = bx;
     W::Button(Ui::HashStr("map.undo"), { bx, y + 2, sq, h - 4 }, std::string(), W::Kind::Neutral, []() { MapUndo(); Sound::Play(Sound::Voice::Undo); },
-              UiIcons::Id::Undo, !gMapUndo.empty(), Focus::OwnSound);
+              UiIcons::Id::Undo, !gMapUndo.empty(), Focus::OwnSound, Tx("map.undo.empty"));
     bx += sq + 8;
     W::Button(Ui::HashStr("map.redo"), { bx, y + 2, sq, h - 4 }, std::string(), W::Kind::Neutral,
-              []() { MapRedo(); Sound::Play(Sound::Voice::Undo, { 0.7f }); }, UiIcons::Id::Redo, !gMapRedo.empty(), Focus::OwnSound);
+              []() { MapRedo(); Sound::Play(Sound::Voice::Undo, { 0.7f }); }, UiIcons::Id::Redo, !gMapRedo.empty(), Focus::OwnSound,
+              Tx("map.redo.empty"));
     bx += sq + 8;
     W::Button(Ui::HashStr("map.png"), { bx, y + 2, sq, h - 4 }, std::string(), W::Kind::Neutral, []() { MapExportPng(); }, UiIcons::Id::Download);
     bx += sq + 16;

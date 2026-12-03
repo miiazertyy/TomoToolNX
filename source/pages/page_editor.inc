@@ -446,7 +446,7 @@ static void EdSidebar() {
     const std::string saveText = Tx(unsaved ? "ed.save" : "home.saved");
     W::Button(Ui::HashStr("ed.save"), saveR, folded || saveR.w < 120 ? std::string() : saveText,
               unsaved ? W::Kind::Primary : W::Kind::Soft, []() { SaveNow(); }, unsaved ? UiIcons::Id::Floppy : UiIcons::Id::Check,
-              unsaved, Focus::OwnSound);
+              unsaved, Focus::OwnSound, Tx("save.nothing"));
     if (folded && Focus::Is(Ui::HashStr("ed.save"))) EdSideTip(saveText, saveR.y + saveR.h / 2);
     const SDL_Rect undoR = R({ 18 + iwO - 50, sy, 50, 50 }, { (kEdSideFoldW - 50) / 2, 528, 50, 50 });
     EdUndoButton(undoR, R({ 14, sy - 76, iwO + 8, 62 }, { kEdSideFoldW + 14, 528 - 6, 260, 62 }));
@@ -759,7 +759,11 @@ static void EdDeleteBackup(int idx) {
     sEdBkAsk = 0; sEdBkMenu = -1;
     if (idx < 0 || idx >= (int)sEdBkList.size()) return;
     BackupService::ForgetInfo(sEdBkList[idx]);
-    if (!BackupService::DeleteBackupAt(sEdBkList[idx])) { Sound::Play(Sound::Voice::Err); return; }
+    if (!BackupService::DeleteBackupAt(sEdBkList[idx])) {
+        Sound::Play(Sound::Voice::Err);
+        Ui::ToastShow(Tx("restore.toast.delfail"), Ui::Tone::Bad, 4.f);
+        return;
+    }
     Sound::Play(Sound::Voice::Delete);
     Ui::ToastShow(Tx("restore.toast.deleted"), Ui::Tone::Good);
     EdBackupsRefresh();

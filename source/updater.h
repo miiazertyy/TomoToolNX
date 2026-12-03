@@ -5,7 +5,8 @@
 // The version this build reports comes from the release tag it was built from
 // (the Makefile stamps it in: `make APP_VERSION=2.0.1`, which the GitHub
 // workflow does for a tag). A build that is not a release is a development
-// build, 0.0.0-dev: it sees new releases but never installs over itself.
+// build, 0.0.0-dev: every release is newer than it, and it is replaced only
+// when "Update now" is pressed (the update screen says so).
 
 #include <cstdint>
 #include <string>
@@ -34,17 +35,20 @@ std::string GetNotes();          // the release's notes (Markdown, as written on
 std::string GetError();
 void        Cleanup();           // join the worker (call on exit)
 
-// Is this a development build (it never installs over itself)?
+// Is this a development build (0.0.0-dev, not built from a release tag)?
 bool IsDevBuild();
-// Can the latest release be installed from here (a release build, and the
-// release carries TomoToolNX.nro)?
-bool CanInstall();
-// Download TomoToolNX.nro next to this copy, then check its size, its SHA-256
-// against the one GitHub publishes, and that it is an NRO.
+// Does the latest release carry TomoToolNX.nro? GitHub shows a release before
+// its workflow has attached the build, and a release can lose its file.
+bool HasDownload();
+// "Update now": download TomoToolNX.nro next to this copy, then check its
+// size, its SHA-256 against the one GitHub publishes, and that it is an NRO.
+// With no file on the release yet, it checks again first and downloads the
+// file if that check finds it (the state goes Checking, then Downloading, or
+// back to UpdateAvailable with HasDownload() still false).
 void        StartDownload();
 float       GetProgress();       // 0..1 while downloading
 uint64_t    GetDownloadSize();   // bytes, from the release
-void        CancelDownload();
+void        CancelDownload();    // also drops a download waiting on a check
 
 // Where this copy of the app lives (argv[0] from the homebrew loader).
 void SetSelfPath(const char* argv0);

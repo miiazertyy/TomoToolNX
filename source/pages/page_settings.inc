@@ -81,7 +81,8 @@ static std::string UpdateStateText() {
     switch (Updater::GetState()) {
         case Updater::State::Checking:        return Tx("update.state.checking");
         case Updater::State::NoUpdate:        return Tx("update.state.current");
-        case Updater::State::UpdateAvailable: return TokenFill(Tx("update.state.available"), "{v}", Updater::GetLatestVersion());
+        case Updater::State::UpdateAvailable:
+            return TokenFill(Tx(Updater::HasDownload() ? "update.state.available" : "update.state.nofile"), "{v}", Updater::GetLatestVersion());
         case Updater::State::Downloading:     return TokenFill(Tx("update.state.downloading"), "{p}",
                                                                std::to_string((int)(Updater::GetProgress() * 100.f)));
         case Updater::State::Ready:           return Tx("update.state.ready");
@@ -94,8 +95,10 @@ static void UpdateRowPressed() {
     switch (Updater::GetState()) {
         case Updater::State::UpdateAvailable:
             if (!inEditor) { gScreen = Screen::UpdateAvailable; return; }
-            if (Updater::CanInstall()) Updater::StartDownload();
-            else { Sound::Play(Sound::Voice::Info); Ui::ToastShow(Tx("update.dev.note"), Ui::Tone::Neutral, 4.f); }
+            // (a release without its file yet is checked again, and downloaded
+            // once the file is there; the row says how that went)
+            if (Updater::IsDevBuild() && Updater::HasDownload()) Ui::ToastShow(Tx("update.dev.note"), Ui::Tone::Neutral, 4.f);
+            Updater::StartDownload();
             return;
         case Updater::State::Downloading:
             Sound::Play(Sound::Voice::Info);
@@ -577,8 +580,8 @@ static void SettingsRows(int x, int y, int w) {
             if (MiiPack::BuiltIn() && st != MiiPack::State::Running) v = Tx("miipack.builtin");
             W::RowLink(Ui::HashStr("set.miipics"), row(W::kRowH), { Tx("settings.item.miipics"), Tx("settings.item.miipics.desc") },
                        v, []() {
-                           // The app carries them: nothing to make.
-                           if (MiiPack::BuiltIn()) { Sound::Play(Sound::Voice::Info); return; }
+                           // The app carries them: nothing to make (and it says so).
+                           if (MiiPack::BuiltIn()) { Sound::Play(Sound::Voice::Info); Ui::ToastShow(Tx("miipack.builtin.note"), Ui::Tone::Good, 4.f); return; }
                            if (MiiPack::GetState() != MiiPack::State::Running) MiiPack::Start(true);
                        }, UiIcons::Id::Users);
         }

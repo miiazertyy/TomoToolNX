@@ -4,7 +4,9 @@
 //           TomoToolNX.nro asset (its URL, size and "sha256:…" digest).
 // Download: the asset to "<this nro>.part", hashing as it arrives; then the
 //           size, the digest (when GitHub gives one) and the NRO header are
-//           checked, and the file becomes "<this nro>.new".
+//           checked, and the file becomes "<this nro>.new". A release seen
+//           without its asset (its build not attached yet) is checked again
+//           when "Update now" is pressed, and downloaded once it is there.
 // Install:  when the app closes (after romfsExit, so nothing holds the file):
 //           this copy becomes ".old", ".new" takes its name, and the loader is
 //           asked to start it if the user chose "Restart now". The ".old" copy
@@ -32,6 +34,10 @@ static uint64_t    s_assetSize = 0;
 static float       s_progress = 0.f;
 static volatile bool s_cancel = false;
 static bool        s_restart = false;
+// "Update now" was pressed while the release had no TomoToolNX.nro yet (GitHub
+// shows a release before its workflow has attached the build): the check it
+// started downloads the file as soon as it finds it.
+static bool        s_thenDownload = false;
 static std::string s_self = "sdmc:/switch/TomoToolNX/TomoToolNX.nro";
 static Thread      s_thread;
 static bool        s_threadActive = false;
@@ -78,11 +84,11 @@ bool IsDevBuild() {
     return v.find("dev") != std::string::npos || VersionParts(v).empty() || VersionParts(v)[0] == 0;
 }
 
-bool CanInstall() {
+bool HasDownload() {
     Lock();
     const bool ok = !s_assetUrl.empty() && s_assetSize > 0;
     Unlock();
-    return ok && !IsDevBuild();
+    return ok;
 }
 
 // ─── A small JSON reader (enough for GitHub's release object) ────────────────
@@ -228,10 +234,23 @@ static CURL* MakeCurl(const std::string& url, long timeoutSec) {
 }
 
 // ─── Check ────────────────────────────────────────────────────────────────────
+static void DownloadThreadFunc(void*);
+
+// A check that fails. One started by "Update now" goes back to the update it
+// was offering, with the reason beside it, rather than losing it.
+static void CheckFailed(const std::string& why) {
+    Lock();
+    const bool fromUpdate = s_thenDownload && !s_latest.empty();
+    s_thenDownload = false;
+    s_state = fromUpdate ? State::UpdateAvailable : State::Error;
+    s_error = why;
+    Unlock();
+}
+
 static void CheckThreadFunc(void*) {
     std::string body;
     CURL* c = MakeCurl("https://api.github.com/repos/" GITHUB_REPO "/releases/latest", 8L);
-    if (!c) { Finish(State::Error, "curl_easy_init failed"); return; }
+    if (!c) { CheckFailed("curl_easy_init failed"); return; }
     struct curl_slist* hdr = curl_slist_append(nullptr, "Accept: application/vnd.github+json");
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, WriteString);
@@ -241,17 +260,17 @@ static void CheckThreadFunc(void*) {
     if (res == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http);
     curl_easy_cleanup(c);
     curl_slist_free_all(hdr);
-    if (res != CURLE_OK) { Finish(State::Error, "Network error: " + std::string(curl_easy_strerror(res))); return; }
+    if (res != CURLE_OK) { CheckFailed("Network error: " + std::string(curl_easy_strerror(res))); return; }
     // 403 / 429: the hourly limit for this address is used up. Not a release.
-    if (http != 200) { Finish(State::Error, "GitHub answered HTTP " + std::to_string(http)); return; }
+    if (http != 200) { CheckFailed("GitHub answered HTTP " + std::to_string(http)); return; }
 
     JVal root;
     JReader r{ body.data(), body.data() + body.size() };
-    if (!r.Value(root) || root.type != JVal::Obj) { Finish(State::Error, "Could not read the release"); return; }
+    if (!r.Value(root) || root.type != JVal::Obj) { CheckFailed("Could not read the release"); return; }
     const std::string tag = root.Text("tag_name");
     std::string latest = (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) ? tag.substr(1) : tag;
     if (latest.empty() || latest.size() > 24 || VersionParts(latest).size() < 2) {
-        Finish(State::Error, "Could not read the release");
+        CheckFailed("Could not read the release");
         return;
     }
     std::string url, digest;
@@ -276,7 +295,13 @@ static void CheckThreadFunc(void*) {
     s_assetDigest = digest.rfind("sha256:", 0) == 0 ? digest.substr(7) : std::string();
     s_state = VersionGreater(latest, APP_VERSION) ? State::UpdateAvailable : State::NoUpdate;
     s_error.clear();
+    // Started by "Update now": with the file there now, the download goes on
+    // from here, on this same thread.
+    const bool go = s_thenDownload && s_state == State::UpdateAvailable && !url.empty() && size > 0 && !s_cancel;
+    s_thenDownload = false;
+    if (go) { s_progress = 0.f; s_state = State::Downloading; }
     Unlock();
+    if (go) DownloadThreadFunc(nullptr);
 }
 
 static bool StartThread(ThreadFunc fn) {
@@ -295,13 +320,16 @@ static bool HaveInternet() {
 }
 
 // libcurl's global init/cleanup is done once by main(), not here.
-void StartCheck() {
+static void Check(bool thenDownload) {
     const State st = GetState();
     if (st == State::Checking || st == State::Downloading || st == State::Ready) return;
-    if (!HaveInternet()) { Finish(State::Error, "No internet connection"); return; }
-    Finish(State::Checking);
-    if (!StartThread(CheckThreadFunc)) Finish(State::Error, "Could not start the update check");
+    Lock(); s_thenDownload = thenDownload; if (thenDownload) s_cancel = false; Unlock();
+    if (!HaveInternet()) { CheckFailed("No internet connection"); return; }
+    Lock(); s_state = State::Checking; s_error.clear(); Unlock();
+    if (!StartThread(CheckThreadFunc)) CheckFailed("Could not start the update check");
 }
+
+void StartCheck() { Check(false); }
 
 // ─── Download ─────────────────────────────────────────────────────────────────
 struct Sink { FILE* f; Sha256Context sha; uint64_t got, want; };
@@ -399,14 +427,21 @@ static void DownloadThreadFunc(void*) {
 
 void StartDownload() {
     const State st = GetState();
-    if (st == State::Downloading || st == State::Ready || !CanInstall()) return;
+    if (st == State::Checking || st == State::Downloading || st == State::Ready) return;
+    // The release came without its file (still being built, or taken down):
+    // look again, and download it as soon as it is there.
+    if (!HasDownload()) { Check(true); return; }
     if (!HaveInternet()) { Finish(State::UpdateAvailable, "No internet connection"); return; }
     s_cancel = false;
     Lock(); s_progress = 0.f; s_state = State::Downloading; s_error.clear(); Unlock();
     if (!StartThread(DownloadThreadFunc)) Finish(State::UpdateAvailable, "Could not start the download");
 }
 
-void CancelDownload() { s_cancel = true; }
+void CancelDownload() {
+    // Both under the lock: a check about to start the download either sees
+    // the wish dropped, or starts and is told to stop.
+    Lock(); s_cancel = true; s_thenDownload = false; Unlock();
+}
 
 // ─── Install ──────────────────────────────────────────────────────────────────
 void SetSelfPath(const char* argv0) {

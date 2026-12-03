@@ -2,6 +2,7 @@
 
 #include "ui_focus.h"
 #include "ui_draw.h"
+#include "ui_kit.h"
 #include "ui_motion.h"
 #include "ui_sound.h"
 
@@ -292,9 +293,18 @@ void Resolve(const Input::Frame& in) {
         const NodeRec* hit = nullptr;
         for (int i = (int)f.nodes.size() - 1; i >= 0; i--) {
             const NodeRec& n = f.nodes[i];
-            if (n.layer != top || (n.n.flags & Disabled) || !Inside(n.n.r, in.x, in.y)) continue;
+            if (n.layer != top || !Inside(n.n.r, in.x, in.y)) continue;
             if (n.scroll >= 0 && !Inside(f.scrolls[n.scroll].view, in.x, in.y)) continue;
             hit = &n; break;
+        }
+        if (hit && (hit->n.flags & Disabled)) {
+            // Greyed out: it is not a dead spot. It shakes its head, bumps like
+            // the highlight at an edge, and says why when it knows.
+            Motion::Deny(hit->n.id);
+            Sound::Play(Sound::Voice::Seat, { 0.5f, true, 0.6f });
+            if (!hit->n.why.empty()) Ui::ToastShow(hit->n.why, Ui::Tone::Neutral, 3.5f);
+            Log("deny", hit);
+            return;
         }
         if (hit) {
             if (sFocus != hit->n.id) { sFocus = hit->n.id; Log("tap", hit); }

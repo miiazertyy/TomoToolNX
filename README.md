@@ -367,9 +367,11 @@ uploads it as an artifact of the run.
 The version comes from the git tag, never from a file: pushing a tag such as
 `2.0.0` builds the `.nro` as version 2.0.0 and **publishes** a release with it
 attached, which the in-app updater picks up straight away. Any other build
-calls itself `0.0.0-dev`; those see new versions but never install over
-themselves. Locally, `make` takes the version from a clean checkout of a tag,
-or from `make APP_VERSION=2.0.0`.
+calls itself `0.0.0-dev`; every release is newer than it, and **Update now**
+replaces it with the release (the update screen says so first). A release
+seen before its build is attached has no file yet: **Update now** then checks
+again and downloads it once it is there. Locally, `make` takes the version
+from a clean checkout of a tag, or from `make APP_VERSION=2.0.0`.
 
 To release a version:
 

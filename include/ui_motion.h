@@ -46,6 +46,10 @@ struct Tween {
 // The press squash of LLM-Selfbot (scale 0.96 → 1.012 → 1 over 300 ms), per id.
 void  Press(uint32_t id);
 float PressScale(uint32_t id);
+// A "no": what was pressed cannot be used now, and shakes its head (a few
+// pixels left and right over 420 ms), per id.
+void  Deny(uint32_t id);
+float DenyShift(uint32_t id);
 // When an id was first seen in a run of frames: for things that animate in.
 double FirstSeen(uint32_t id);
 void  Forget(uint32_t id);

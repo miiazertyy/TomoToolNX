@@ -82,6 +82,8 @@ void RowBase(Id id, SDL_Rect r, const RowText& t, uint16_t flags, std::function<
     Focus::Node n;
     n.id = id; n.r = r; n.radius = 14; n.flags = flags; n.press = std::move(press); n.adjust = std::move(adjust); n.hint = hint;
     n.ctl = ctl; n.pivot = pivot; n.dead = dead;
+    // A row that cannot be changed now says why in its own second line.
+    if (flags & Focus::Disabled) n.why = t.desc;
     Focus::Add(std::move(n));
     Focus::DrawPlate(id);
     RowBar(id, r);
@@ -165,7 +167,7 @@ void EndBlock() { PopXform(); }
 
 void BeginPress(Id id, SDL_Rect r) {
     const float s = Motion::PressScale(id);
-    PushXform(0, 0, s, r.x + r.w / 2.f, r.y + r.h / 2.f, 1);
+    PushXform(Motion::DenyShift(id), 0, s, r.x + r.w / 2.f, r.y + r.h / 2.f, 1);
 }
 void EndPress() { PopXform(); }
 
@@ -387,8 +389,9 @@ void RowStepper(Id id, SDL_Rect r, const RowText& t, const std::string& value, f
                 std::function<void(int)> step, std::function<void()> press, const std::string& pressHint, bool enabled,
                 const std::vector<SDL_Color>& dots, Art::Id art) {
     if (!enabled) {
-        // Shown for what it says, skipped by the highlight.
-        PushXform(0, 0, 1, 0, 0, 0.45f);
+        // Shown for what it says, skipped by the highlight; a tap shakes it
+        // and reads its second line (which says why) as a toast.
+        PushXform(Motion::DenyShift(id), 0, 1, 0, 0, 0.45f);
         RowBase(id, r, t, Focus::Disabled, nullptr, nullptr, std::string(), std::max(110, TextW(value, Font::Row) + 24) + 96);
         const int cy = r.y + r.h / 2, right = r.x + r.w - 22;
         const int vw = std::max(110, TextW(value, Font::Row) + 24);
@@ -672,13 +675,14 @@ void SliderDraw(Id id, int x, int cy, int w, float frac, bool focused) {
 
 // ── Buttons, chips, tiles ────────────────────────────────────────────────────
 void Button(Id id, SDL_Rect r, const std::string& label, Kind kind, std::function<void()> press,
-            UiIcons::Id icon, bool enabled, uint16_t flags) {
+            UiIcons::Id icon, bool enabled, uint16_t flags, const std::string& why) {
     Focus::Node n;
     // The highlight is a ring a few pixels outside the button: a plate behind a
     // filled button read as a dark halo.
     n.id = id; n.r = { r.x - 5, r.y - 5, r.w + 10, r.h + 10 }; n.radius = 19;
     n.flags = (uint16_t)(flags | Focus::Ring | (enabled ? 0 : Focus::Disabled));
     n.press = std::move(press); n.hint = T("hint.select");
+    if (!enabled) n.why = why;
     Focus::Add(std::move(n));
     BeginPress(id, r);
     Focus::DrawPlate(id);

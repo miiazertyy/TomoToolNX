@@ -530,7 +530,7 @@ static void MiiHousePage(int miiIdx, int x, int y, int w, const SDL_Rect& view) 
                   [miiIdx]() { sHouseMoveFor = miiIdx; sHouseFilter.clear(); Motion::Forget(Ui::HashStr("house.movemenu")); }, UiIcons::Id::Home);
         W::Button(Ui::HashStr("house.moveout"), { x + w - 18 - 2 * bw - 10, by, bw, 50 }, Tx("mii.house.moveout"), W::Kind::Neutral,
                   [miiIdx]() { HousingWriteLoc(miiIdx, -1, -1); HousingRebuild(); gMiiSavDirty = true; Sound::Play(Sound::Voice::Release); },
-                  UiIcons::Id::Exit, myHouse >= 0);
+                  UiIcons::Id::Exit, myHouse >= 0, 0, Tx("mii.house.moveout.none"));
         yy += 118 + 22;
     }
 
@@ -586,7 +586,7 @@ static void MiiHousePage(int miiIdx, int x, int y, int w, const SDL_Rect& view) 
                       [id = g.id]() { sHouseAsk = id; sHouseAskKind = 2; Motion::Forget(Ui::HashStr("house.ask")); }, UiIcons::Id::Trash);
             W::Button(Ui::IdMix(Ui::HashStr("house.vac"), (uint32_t)g.id), { cx + colW - 10 - 2 * sb - 6, cy + 9, sb, sb }, std::string(), W::Kind::Neutral,
                       [id = g.id]() { sHouseAsk = id; sHouseAskKind = 1; Motion::Forget(Ui::HashStr("house.ask")); }, UiIcons::Id::Exit,
-                      !g.res.empty());
+                      !g.res.empty(), 0, Tx("mii.house.vacant"));
         }
         int ry = cy + kHead;
         for (const HousingRow* r : g.res) {
@@ -624,6 +624,8 @@ static void MiiHousePage(int miiIdx, int x, int y, int w, const SDL_Rect& view) 
         if (isHouse && (showHere || g.res.empty())) {
             const SDL_Rect rr{ cx + 8, ry, colW - 16, kRowH - 4 };
             const bool canHere = picking && freeRoom >= 0;
+            // Pressable even when nobody can move in: it says what to do
+            // (pick a Mii first, or swap with someone in a full house).
             W::Button(Ui::IdMix(Ui::HashStr("house.here"), (uint32_t)g.id), rr,
                       Tx(!picking ? "mii.house.empty" : canHere ? "mii.house.here" : "mii.house.full"),
                       canHere ? W::Kind::Soft : W::Kind::Neutral, [id = g.id]() {
@@ -634,7 +636,7 @@ static void MiiHousePage(int miiIdx, int x, int y, int w, const SDL_Rect& view) 
                           gMiiSavDirty = true;
                           HousingRebuild();
                           Sound::Play(Sound::Voice::Land);
-                      }, UiIcons::Id::Home, canHere);
+                      }, UiIcons::Id::Home, true, Focus::OwnSound);
         }
     };
     for (const auto& h : houses) drawGroup(h, true);
