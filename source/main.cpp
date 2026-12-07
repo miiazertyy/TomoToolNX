@@ -1012,39 +1012,148 @@ static const char* RelTierLabel(uint32_t typeHash, int32_t meter, bool isFight) 
     }
 }
 
-// Persist a feeling/mood change so the in-game tick doesn't immediately
-// expire it. Mirrors what the game itself writes when a feeling is
-// triggered: pushes Feeling.EndGameTime far into the future and clears
-// the link to whatever in-game event would normally drive the feeling.
-// Without this the game's mood-tick code sees EndGameTime <= now and
-// snaps the feeling straight back to the default, which is why setting
-// "Deject" from the editor never applied.
+// The fight flag of a relation pair. The key is "Relation.Info.IsFight"
+// (no "Mii." in front, like every Relation.* key): 1.x and 2.0.0 hashed
+// "Mii.Relation.Info.IsFight", which no save has, so a fight was never
+// read nor ended.
+static const uint32_t REL_H_FIGHT = 0xc2db3a72u;   // Relation.Info.IsFight
+
+// A fight lives in two places: the pair's IsFight flag, and a "trouble" on
+// each of the two Miis (Mii.Trouble.Info.Id = FightCouple / FightLover /
+// FightFriend / FightBase, its first TargetMiiIndex the other Mii). Ending
+// one means clearing both, as ltd-save-editor's clearFightTroubleBetween
+// does; with the flag alone the game starts the fight again.
+static bool RelIsFightTrouble(uint32_t id) {
+    return id == 0x9089118du || id == 0x8fb06a7cu || id == 0xbc565094u || id == 0xdfa95364u;
+}
+static void RelClearFightTroubleBetween(int a, int b) {
+    static const uint32_t H_TID   = SaveEditor::Hash("Mii.Trouble.Info.Id");
+    static const uint32_t H_TMII  = SaveEditor::Hash("Mii.Trouble.Info.TargetMiiIndex");      // 4 per Mii
+    static const uint32_t H_TNEXT = SaveEditor::Hash("Mii.Trouble.Info.NextGameTime");
+    static const uint32_t H_TEND  = SaveEditor::Hash("Mii.Trouble.Info.EndGameTime");
+    static const uint32_t H_TDEMO = SaveEditor::Hash("Mii.Trouble.Info.IsFirstDemoDone");
+    // The trouble's other targets, emptied as the reference does: an Int
+    // array (isInt) or a UInt one, the value it takes when empty, and how
+    // many of it a Mii has.
+    static const struct { uint32_t h; int per; bool isInt; int32_t empty; } kTargets[] = {
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetItemType"), 1, true, -1 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetFoodId"), 1, false, 0 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetGoodsId"), 1, false, 0 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetClothId"), 1, false, 0 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetCoordinateId"), 1, false, 0 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetUgcFoodIndex"), 1, true, -1 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetUgcGoodsIndex"), 1, true, -1 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetUgcTextIndex"), 1, true, -1 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetPresetIndex"), 1, true, -1 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetMapObject.MapObjectId"), 5, false, 0 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetMapObject.GridPosX"), 5, true, 0 },
+        { SaveEditor::Hash("Mii.Trouble.Info.TargetMapObject.GridPosY"), 5, true, 0 },
+    };
+    const int hosts[2][2] = { { a, b }, { b, a } };
+    for (const auto& hp : hosts) {
+        const int host = hp[0], other = hp[1];
+        if (host < 0) continue;
+        if (!RelIsFightTrouble(SaveEditor::GetAnyEnumAt(gMiiSav, H_TID, host, 0u))) continue;
+        if (SaveEditor::GetIntAt(gMiiSav, H_TMII, host * 4, -1) != other) continue;
+        SaveEditor::SetAnyEnumAt(gMiiSav, H_TID, host, 0u);
+        for (int s = 0; s < 4; s++) SaveEditor::SetIntAt(gMiiSav, H_TMII, host * 4 + s, -1);
+        for (const auto& t : kTargets)
+            for (int s = 0; s < t.per; s++) {
+                if (t.isInt) SaveEditor::SetIntAt(gMiiSav, t.h, host * t.per + s, t.empty);
+                else SaveEditor::SetAnyEnumAt(gMiiSav, t.h, host * t.per + s, (uint32_t)t.empty);
+            }
+        SaveEditor::SetUInt64At(gMiiSav, H_TNEXT, host, 0);
+        SaveEditor::SetUInt64At(gMiiSav, H_TEND, host, 0);
+        SaveEditor::SetBoolAt(gMiiSav, H_TDEMO, host, false);
+    }
+}
+// Ends the fight of relation pair `p` (both Miis made up). False when the
+// pair was not fighting.
+static bool RelEndFight(int p) {
+    static const uint32_t H_IA = 0xf7420afbu, H_IB = 0x4071f71cu;
+    if (!SaveEditor::GetBoolAt(gMiiSav, REL_H_FIGHT, p, false)) return false;
+    SaveEditor::SetBoolAt(gMiiSav, REL_H_FIGHT, p, false);
+    RelClearFightTroubleBetween(SaveEditor::GetIntAt(gMiiSav, H_IA, p, -1), SaveEditor::GetIntAt(gMiiSav, H_IB, p, -1));
+    return true;
+}
+
+// Whether Miis `self` and `other` (relation pair `pair`) can take the
+// romantic type `typeHash` (Sweethearts, Married, Exes, Divorced), as
+// ltd-save-editor's evaluateCoupleConstraints / blockForCandidate decide.
+// The game calls a save that breaks these corrupt (issue #35: friends made
+// a couple without being attracted to each other). 0: they can; 1: one is
+// not attracted to the other's gender; 2: blood relatives; 3: `self` is
+// already a sweetheart or married elsewhere; 4: `other` is.
+enum { kRelOk = 0, kRelNoAttraction, kRelBlood, kRelSelfTaken, kRelOtherTaken };
+static int RelRomanceBlock(int self, int other, int pair, uint32_t typeHash) {
+    static const uint32_t H_COUPLE = 0xc2d067a7u, H_LOVER = 0xb7ce0c18u, H_EXLOVER = 0x7783d4c3u, H_DIVORCE = 0xfe59f825u;
+    if (typeHash != H_COUPLE && typeHash != H_LOVER && typeHash != H_EXLOVER && typeHash != H_DIVORCE) return kRelOk;
+    static const uint32_t H_GENDER = 0x236e2d73u;   // Mii.MiiMisc.FaceInfo.Gender
+    static const uint32_t H_LOVEG  = 0xdfc82223u;   // Mii.MiiMisc.FaceInfo.IsLoveGender (Male, Female, Third per Mii)
+    static const uint32_t H_BLOOD  = 0x77d6afceu;   // Relation.Info.DirectionalInfo.BloodType
+    static const uint32_t H_IA = 0xf7420afbu, H_IB = 0x4071f71cu, H_BASE = 0x8b41897eu;
+    // a is attracted to b's gender
+    auto attracted = [](int a, int b) {
+        if (!SaveEditor::HasEntry(gMiiSav, H_GENDER) || !SaveEditor::HasEntry(gMiiSav, H_LOVEG)) return true;
+        const uint32_t g = SaveEditor::GetEnumAt(gMiiSav, H_GENDER, b);
+        const int slot = g == 0x0ddcbe76u ? 0 : g == 0x3b1f8b15u ? 1 : g == 0x1053df72u ? 2 : -1;
+        return slot >= 0 && SaveEditor::GetBoolAt(gMiiSav, H_LOVEG, a * 3 + slot, false);
+    };
+    if (!attracted(self, other) || !attracted(other, self)) return kRelNoAttraction;
+    for (int dir = pair * 2; dir <= pair * 2 + 1; dir++) {
+        const uint32_t bt = SaveEditor::GetEnumAt(gMiiSav, H_BLOOD, dir);
+        if (bt == 0xdcfc7603u || bt == 0xe193c5a2u || bt == 0x1918f808u || bt == 0x3b1d200au ||
+            bt == 0x2fd9785bu || bt == 0x7e3cd550u || bt == 0x804172f3u) return kRelBlood;
+    }
+    if (typeHash == H_COUPLE || typeHash == H_LOVER) {
+        // one sweetheart or spouse at a time
+        auto takenElsewhere = [pair](int m) {
+            const int n = SaveEditor::ArraySize(gMiiSav, H_IA);
+            for (int p = 0; p < n; p++) {
+                if (p == pair) continue;
+                const int a = SaveEditor::GetIntAt(gMiiSav, H_IA, p, -1), b = SaveEditor::GetIntAt(gMiiSav, H_IB, p, -1);
+                if (a < 0 || b < 0 || (a != m && b != m)) continue;
+                for (int d = p * 2; d <= p * 2 + 1; d++) {
+                    const uint32_t t = SaveEditor::GetEnumAt(gMiiSav, H_BASE, d);
+                    if (t == 0xc2d067a7u || t == 0xb7ce0c18u) return true;
+                }
+            }
+            return false;
+        };
+        if (takenElsewhere(self)) return kRelSelfTaken;
+        if (takenElsewhere(other)) return kRelOtherTaken;
+    }
+    return kRelOk;
+}
+
+// Make a mood change stick in the game. A mood other than Normal runs until
+// Mii.Feeling.FeelingEndGameTime, a Unix time like every *GameTime in the
+// save (the game's own trouble timers there read 2026 dates). Without one
+// in the future the game drops the mood when it loads. 1.x wrote "50 years"
+// counted from 1970 (a date in 2019, already past), so a mood never stayed.
+// It now lasts a day, like the game's own fights; Normal (and None) have no
+// end time, as in a real save.
 //
-// Also clears IsFight on every relationship pair involving this Mii —
-// otherwise two angry Miis stay locked in a fight even after the user
-// changes both of their moods.
+// Any mood but Angry also ends this Mii's fights (the flag and the trouble
+// on both Miis), so calming two angry Miis makes them up.
 static void RelMoodPersistAndCalmFights(int miiIdx) {
     if (!gMiiSav.loaded) return;
+    static const uint32_t H_TYPE  = SaveEditor::Hash("Mii.Feeling.Type");
     static const uint32_t H_END   = SaveEditor::Hash("Mii.Feeling.FeelingEndGameTime");
-    static const uint32_t H_FIGHT = SaveEditor::Hash("Mii.Relation.Info.IsFight");
     static const uint32_t H_IA    = 0xf7420afbu;
     static const uint32_t H_IB    = 0x4071f71cu;
-    // ~50 game-years in seconds (game-local clock); safely past any
-    // normal play session and still well below UINT64 wraparound. The
-    // game's tick code expires a feeling when EndGameTime <= now-game,
-    // so pushing this forward keeps the chosen mood "stuck" indefinitely.
-    constexpr uint64_t kFarFuture = (uint64_t)50ull * 365ull * 24ull * 3600ull;
-    SaveEditor::SetUInt64At(gMiiSav, H_END, miiIdx, kFarFuture);
-    // (We intentionally don't touch Mii.Feeling.MiiHistoryId — Int64
-    // writer isn't exposed yet, and the game tolerates whatever value
-    // is currently there as long as EndGameTime is in the future.)
-    // Walk pair table, clear IsFight on any slot involving this Mii.
-    int pairCount = SaveEditor::ArraySize(gMiiSav, H_IA);
+    static const uint32_t H_NONE = 0xb6eede09u, H_NORMAL = 0x390b012du, H_ANGRY = 0xf3046534u;
+    const uint32_t mood = SaveEditor::GetEnumAt(gMiiSav, H_TYPE, miiIdx);
+    const bool lasting = mood != H_NONE && mood != H_NORMAL;
+    const time_t now = std::time(nullptr);
+    constexpr uint64_t kMoodSeconds = 24ull * 3600ull;
+    SaveEditor::SetUInt64At(gMiiSav, H_END, miiIdx, lasting && now > 0 ? (uint64_t)now + kMoodSeconds : 0ull);
+    if (mood == H_ANGRY) return;
+    const int pairCount = SaveEditor::ArraySize(gMiiSav, H_IA);
     for (int p = 0; p < pairCount; p++) {
-        int a = SaveEditor::GetIntAt(gMiiSav, H_IA, p, -1);
-        int b = SaveEditor::GetIntAt(gMiiSav, H_IB, p, -1);
-        if (a == miiIdx || b == miiIdx)
-            SaveEditor::SetBoolAt(gMiiSav, H_FIGHT, p, false);
+        const int a = SaveEditor::GetIntAt(gMiiSav, H_IA, p, -1);
+        const int b = SaveEditor::GetIntAt(gMiiSav, H_IB, p, -1);
+        if (a == miiIdx || b == miiIdx) RelEndFight(p);
     }
 }
 
@@ -1091,7 +1200,7 @@ static bool DeleteMii(int miiIdx) {
     static const uint32_t H_IB        = 0x4071f71cu;  // RelationId.Id_b
     static const uint32_t H_BASE      = 0x8b41897eu;  // direction Base type (per-direction)
     static const uint32_t H_METER     = 0x42c2fc2fu;  // direction Meter
-    static const uint32_t H_FIGHT     = SaveEditor::Hash("Mii.Relation.Info.IsFight");
+    static const uint32_t H_FIGHT     = REL_H_FIGHT;
     static const uint32_t H_TST       = 0x1a892e50u;  // TypeSetTime
     static const uint32_t H_INVALID   = 0x7e3d1e46u;  // 'Invalid' enum
 
@@ -1103,6 +1212,7 @@ static bool DeleteMii(int miiIdx) {
         int a = SaveEditor::GetIntAt(gMiiSav, H_IA, p, -1);
         int b = SaveEditor::GetIntAt(gMiiSav, H_IB, p, -1);
         if (a != miiIdx && b != miiIdx) continue;
+        RelEndFight(p);   // the fight on the other Mii too, while the ids still say who
         SaveEditor::SetIntAt(gMiiSav, H_IA, p, -1);
         SaveEditor::SetIntAt(gMiiSav, H_IB, p, -1);
         SaveEditor::SetEnumAt(gMiiSav, H_BASE, p * 2,     H_INVALID);
@@ -1682,13 +1792,13 @@ static void TRelMeterAdj(int delta) {
     gMiiSavDirty = true;
 }
 
-// Batch-convert every Unknown relation for the currently-selected Mii to
-// Know. Meter is set to a natural in-game value (the discrete progress
-// thresholds the game itself stamps for new acquaintances) and the "Since"
-// timestamp is bumped to now so it looks like the friendship just started.
-static void TRelBatchKnow(int /*unused*/) {
-    if (!gMiiSav.loaded || gMiis.empty()) return;
-    if (gMiiStatsMiiSel < 0 || gMiiStatsMiiSel >= (int)gMiis.size()) return;
+// The three bulk actions on one Mii's relations (1.x's Batch know, Bulk 200
+// and Bulk 0, issue #33). Each touches both directions of a pair, so the
+// relationship stays the same seen from either Mii. With apply false it only
+// counts what it would change (the 2.0 page shows the count on the row).
+enum class RelBulkOp { Meet, Boost, Zero };
+static int RelBulk(int miiSlotIdx, RelBulkOp op, bool apply) {
+    if (!gMiiSav.loaded || miiSlotIdx < 0) return 0;
     static const uint32_t H_IDA   = 0xf7420afbu;
     static const uint32_t H_IDB   = 0x4071f71cu;
     static const uint32_t H_BASE  = 0x8b41897eu;
@@ -1696,118 +1806,76 @@ static void TRelBatchKnow(int /*unused*/) {
     static const uint32_t H_TST   = 0x1a892e50u;
     static const uint32_t H_UNKNOWN = 0x0784a8dcu;
     static const uint32_t H_KNOW    = 0x354a0515u;
-    // Natural meter values the game actually stamps for the Know type (0..200
-    // range). Anything else technically works but isn't a value the game
-    // would ever set on its own.
-    static const int NATURAL[] = { 0, 20, 40, 60, 100, 120, 140 };
-    static const int NATURAL_N = (int)(sizeof(NATURAL)/sizeof(NATURAL[0]));
-
-    static bool s_seeded = false;
-    if (!s_seeded) { std::srand((unsigned)std::time(nullptr)); s_seeded = true; }
-
-    int miiSlotIdx = gMiis[gMiiStatsMiiSel].slot - 1;
-    uint64_t nowTs = (uint64_t)std::time(nullptr);
-    int n = SaveEditor::ArraySize(gMiiSav, H_IDA);
-    int changed = 0;
-    for (int pi = 0; pi < n; pi++) {
-        int a = SaveEditor::GetIntAt(gMiiSav, H_IDA, pi);
-        int b = SaveEditor::GetIntAt(gMiiSav, H_IDB, pi);
-        if (a < 0 || b < 0) continue;
-        if (a != miiSlotIdx && b != miiSlotIdx) continue;
-        bool selfA = (a == miiSlotIdx);
-        int myDir = selfA ? pi*2   : pi*2+1;
-        int otDir = selfA ? pi*2+1 : pi*2;
-        uint32_t myType = SaveEditor::GetEnumAt(gMiiSav, H_BASE, myDir, H_UNKNOWN);
-        if (myType != H_UNKNOWN) continue;
-        // Know is a symmetric type — set both directions to the same hash.
-        SaveEditor::SetEnumAt(gMiiSav, H_BASE, myDir, H_KNOW);
-        SaveEditor::SetEnumAt(gMiiSav, H_BASE, otDir, H_KNOW);
-        int meter = NATURAL[std::rand() % NATURAL_N];
-        SaveEditor::SetIntAt(gMiiSav, H_METER, myDir, meter);
-        SaveEditor::SetIntAt(gMiiSav, H_METER, otDir, meter);
-        SaveEditor::SetUInt64At(gMiiSav, H_TST, pi, nowTs);
-        changed++;
-    }
-    if (changed > 0) gMiiSavDirty = true;
-}
-
-// Batch-boost every low-tier relationship this Mii is in. Mirrors the
-// issue #33 request: "one button that turns all Not-a-great-match / Unhappy /
-// Strained sub-relationships into their best tier." Iterates the pair
-// table, skips fixed-meter types (Unknown / Invalid — the game ignores
-// their meter), and any pair where the current meter is already above
-// the two bottom tiers stays untouched so we don't clobber Miis that
-// are just "getting acquainted". Both directions of a matching pair are
-// bumped to 200 so the relationship stays symmetric.
-static void TRelBatchBoost(int /*unused*/) {
-    if (!gMiiSav.loaded || gMiis.empty()) return;
-    if (gMiiStatsMiiSel < 0 || gMiiStatsMiiSel >= (int)gMiis.size()) return;
-    static const uint32_t H_IDA   = 0xf7420afbu;
-    static const uint32_t H_IDB   = 0x4071f71cu;
-    static const uint32_t H_BASE  = 0x8b41897eu;
-    static const uint32_t H_METER = 0x42c2fc2fu;
-    // Threshold matches the universal RANK_THRESHOLDS from 2.13.0: any
-    // meter < 41 sits in the bottom two tiers ("Unhappy" / "Slightly
-    // unhappy" for couples, "Not a great match" / "A bit awkward" for
-    // friends, etc.). 200 = top tier ("Soulmate" / "Best friend forever").
+    // Boost: a meter under 41 is in the bottom two levels of every relation
+    // ("Not getting along" / "Kinda getting along" for friends, "Not
+    // interested" / "Indifferent" for acquaintances...: ltd-save-editor's
+    // RANK_THRESHOLDS). 200, the game's maximum, is the top level.
     static const int32_t LOW_MAX = 41;
     static const int32_t BOOST   = 200;
-    int miiSlotIdx = gMiis[gMiiStatsMiiSel].slot - 1;
-    int n = SaveEditor::ArraySize(gMiiSav, H_IDA);
+    // Meet: meters the game itself stamps on a new acquaintance (0..200).
+    static const int NATURAL[] = { 0, 20, 40, 60, 100, 120, 140 };
+    static const int NATURAL_N = (int)(sizeof(NATURAL)/sizeof(NATURAL[0]));
+    static bool s_seeded = false;
+    if (apply && op == RelBulkOp::Meet && !s_seeded) { std::srand((unsigned)std::time(nullptr)); s_seeded = true; }
+    const uint64_t nowTs = (uint64_t)std::time(nullptr);
+    const int n = SaveEditor::ArraySize(gMiiSav, H_IDA);
     int changed = 0;
     for (int pi = 0; pi < n; pi++) {
-        int a = SaveEditor::GetIntAt(gMiiSav, H_IDA, pi);
-        int b = SaveEditor::GetIntAt(gMiiSav, H_IDB, pi);
+        const int a = SaveEditor::GetIntAt(gMiiSav, H_IDA, pi);
+        const int b = SaveEditor::GetIntAt(gMiiSav, H_IDB, pi);
         if (a < 0 || b < 0) continue;
         if (a != miiSlotIdx && b != miiSlotIdx) continue;
-        bool selfA = (a == miiSlotIdx);
-        int myDir = selfA ? pi*2   : pi*2+1;
-        int otDir = selfA ? pi*2+1 : pi*2;
-        uint32_t myType = SaveEditor::GetEnumAt(gMiiSav, H_BASE, myDir, 0u);
-        if (RelMeterFixed(myType)) continue;  // Unknown/Invalid have no meaningful meter
-        int32_t myM = SaveEditor::GetIntAt(gMiiSav, H_METER, myDir);
-        if (myM >= LOW_MAX) continue;  // already above the low tiers
-        SaveEditor::SetIntAt(gMiiSav, H_METER, myDir, BOOST);
-        SaveEditor::SetIntAt(gMiiSav, H_METER, otDir, BOOST);
-        changed++;
+        const bool selfA = (a == miiSlotIdx);
+        const int myDir = selfA ? pi*2   : pi*2+1;
+        const int otDir = selfA ? pi*2+1 : pi*2;
+        const uint32_t myType = SaveEditor::GetEnumAt(gMiiSav, H_BASE, myDir, H_UNKNOWN);
+        if (op == RelBulkOp::Meet) {
+            // Unknown → Know (a symmetric type: both directions the same).
+            if (myType != H_UNKNOWN) continue;
+            changed++;
+            if (!apply) continue;
+            SaveEditor::SetEnumAt(gMiiSav, H_BASE, myDir, H_KNOW);
+            SaveEditor::SetEnumAt(gMiiSav, H_BASE, otDir, H_KNOW);
+            const int meter = NATURAL[std::rand() % NATURAL_N];
+            SaveEditor::SetIntAt(gMiiSav, H_METER, myDir, meter);
+            SaveEditor::SetIntAt(gMiiSav, H_METER, otDir, meter);
+            SaveEditor::SetUInt64At(gMiiSav, H_TST, pi, nowTs);
+            continue;
+        }
+        if (RelMeterFixed(myType)) continue;   // Unknown / Invalid: the game ignores their meter
+        const int32_t myM = SaveEditor::GetIntAt(gMiiSav, H_METER, myDir);
+        const int32_t otM = SaveEditor::GetIntAt(gMiiSav, H_METER, otDir);
+        if (op == RelBulkOp::Boost) {
+            if (myM >= LOW_MAX) continue;      // already above the low levels
+            changed++;
+            if (!apply) continue;
+            SaveEditor::SetIntAt(gMiiSav, H_METER, myDir, BOOST);
+            SaveEditor::SetIntAt(gMiiSav, H_METER, otDir, BOOST);
+        } else {
+            if (myM == 0 && otM == 0) continue;
+            changed++;
+            if (!apply) continue;
+            SaveEditor::SetIntAt(gMiiSav, H_METER, myDir, 0);
+            SaveEditor::SetIntAt(gMiiSav, H_METER, otDir, 0);
+        }
     }
-    if (changed > 0) gMiiSavDirty = true;
+    if (apply && changed > 0) gMiiSavDirty = true;
+    return changed;
+}
+static int RelSelectedSlot() {
+    if (gMiis.empty() || gMiiStatsMiiSel < 0 || gMiiStatsMiiSel >= (int)gMiis.size()) return -1;
+    return gMiis[gMiiStatsMiiSel].slot - 1;
+}
+// The 1.x panel's buttons.
+static void TRelBatchKnow(int /*unused*/) { RelBulk(RelSelectedSlot(), RelBulkOp::Meet, true); }
+static void TRelBatchBoost(int /*unused*/) {
+    RelBulk(RelSelectedSlot(), RelBulkOp::Boost, true);
     gMiiStatsMsg = Lang::T("rel.batch.boost.done");
     gMiiStatsMsgCol = COL_GREEN;
     gMiiStatsMsgFrames = 180;
 }
-
-// Batch-zero every relationship meter this Mii is in. Symmetric with
-// Boost — bumps meters back to 0 in both directions of every pair
-// touching this Mii, skipping fixed-meter types. Useful for wiping the
-// slate before rebuilding relationships from scratch.
 static void TRelBatchZero(int /*unused*/) {
-    if (!gMiiSav.loaded || gMiis.empty()) return;
-    if (gMiiStatsMiiSel < 0 || gMiiStatsMiiSel >= (int)gMiis.size()) return;
-    static const uint32_t H_IDA   = 0xf7420afbu;
-    static const uint32_t H_IDB   = 0x4071f71cu;
-    static const uint32_t H_BASE  = 0x8b41897eu;
-    static const uint32_t H_METER = 0x42c2fc2fu;
-    int miiSlotIdx = gMiis[gMiiStatsMiiSel].slot - 1;
-    int n = SaveEditor::ArraySize(gMiiSav, H_IDA);
-    int changed = 0;
-    for (int pi = 0; pi < n; pi++) {
-        int a = SaveEditor::GetIntAt(gMiiSav, H_IDA, pi);
-        int b = SaveEditor::GetIntAt(gMiiSav, H_IDB, pi);
-        if (a < 0 || b < 0) continue;
-        if (a != miiSlotIdx && b != miiSlotIdx) continue;
-        bool selfA = (a == miiSlotIdx);
-        int myDir = selfA ? pi*2   : pi*2+1;
-        int otDir = selfA ? pi*2+1 : pi*2;
-        uint32_t myType = SaveEditor::GetEnumAt(gMiiSav, H_BASE, myDir, 0u);
-        if (RelMeterFixed(myType)) continue;
-        if (SaveEditor::GetIntAt(gMiiSav, H_METER, myDir) == 0
-         && SaveEditor::GetIntAt(gMiiSav, H_METER, otDir) == 0) continue;
-        SaveEditor::SetIntAt(gMiiSav, H_METER, myDir, 0);
-        SaveEditor::SetIntAt(gMiiSav, H_METER, otDir, 0);
-        changed++;
-    }
-    if (changed > 0) gMiiSavDirty = true;
+    RelBulk(RelSelectedSlot(), RelBulkOp::Zero, true);
     gMiiStatsMsg = Lang::T("rel.batch.zero.done");
     gMiiStatsMsgCol = COL_GREEN;
     gMiiStatsMsgFrames = 180;
@@ -9099,8 +9167,7 @@ static void DrawMiiStats() {
                 if (!fixed) {
                     bool isFightHere = false;
                     {
-                        static const uint32_t H_FIGHT_RD = SaveEditor::Hash("Mii.Relation.Info.IsFight");
-                        isFightHere = SaveEditor::GetBoolAt(gMiiSav, H_FIGHT_RD, gMiiRelPairIdx, false);
+                        isFightHere = SaveEditor::GetBoolAt(gMiiSav, REL_H_FIGHT, gMiiRelPairIdx, false);
                     }
                     const char* tier = RelTierLabel(myType, myMeter, isFightHere);
                     if (tier) DrawTextC(tier, cx2, panelTop+424, myTC, Font::Sm);

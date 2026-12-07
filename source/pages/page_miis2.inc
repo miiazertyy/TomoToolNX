@@ -6,7 +6,7 @@
 static Focus::Scroll sMii2Scroll;
 
 // ── Relations ────────────────────────────────────────────────────────────────
-struct MiiRel { int pair; bool selfA; int other; uint32_t type; int meter; };
+struct MiiRel { int pair; bool selfA; int other; uint32_t type; int meter; bool fight; };
 static std::vector<MiiRel> MiiRelations(int miiIdx) {
     static const uint32_t H_IDA = 0xf7420afbu, H_IDB = 0x4071f71cu, H_BASE = 0x8b41897eu, H_METER = 0x42c2fc2fu;
     std::vector<MiiRel> out;
@@ -17,9 +17,18 @@ static std::vector<MiiRel> MiiRelations(int miiIdx) {
         const bool selfA = a == miiIdx;
         const int myDir = selfA ? pi * 2 : pi * 2 + 1;
         out.push_back({ pi, selfA, selfA ? b : a, SaveEditor::GetEnumAt(gMiiSav, H_BASE, myDir, 0x0784a8dcu),
-                        SaveEditor::GetIntAt(gMiiSav, H_METER, myDir) });
+                        SaveEditor::GetIntAt(gMiiSav, H_METER, myDir), SaveEditor::GetBoolAt(gMiiSav, REL_H_FIGHT, pi, false) });
     }
     return out;
+}
+// The meter runs 0..200 (the game's maximum, 1.x's range); the level it
+// reads as in the game ("Best friends", "Soulmates", "Still friends?" in a
+// fight), or empty for a relation without levels.
+constexpr int kRelMeterMax = 200;
+static std::string RelTier(const MiiRel& r) {
+    if (RelMeterFixed(r.type)) return std::string();
+    const char* t = RelTierLabel(r.type, r.meter, r.fight);
+    return t ? std::string(t) : std::string();
 }
 static std::string RelLabel(uint32_t type) {
     const std::string name = RelTypeName(type);
@@ -33,6 +42,13 @@ static std::string MiiNameAt(int idx) {
     return n.empty() ? std::string("?") : n;
 }
 
+// Why a romantic type was skipped for these two (RelRomanceBlock's answer).
+static std::string RelBlockText(int why, int me, int other) {
+    const bool theirs = why == kRelOtherTaken;
+    const char* key = why == kRelNoAttraction ? "mii.rel.block.love" : why == kRelBlood ? "mii.rel.block.blood" : "mii.rel.block.taken";
+    return TokenFill(TokenFill(Tx(key), "{a}", MiiNameAt(theirs ? other : me)), "{b}", MiiNameAt(theirs ? me : other));
+}
+
 static int sRelOpen = -1;      // the pair whose sheet is open
 static void RelationSheet(int miiIdx) {
     const auto rels = MiiRelations(miiIdx);
@@ -43,7 +59,8 @@ static void RelationSheet(int miiIdx) {
     const double since = Motion::FirstSeen(id), now = Motion::Now();
     if (now - since < 0.0001) { Sound::Play(Sound::Voice::Open); Focus::Set(Ui::HashStr("rel.type")); }
     gMiiRelPairIdx = r->pair; gMiiRelSelfA = r->selfA;
-    const int w = 680, h = 120 + 3 * W::kRowH + 2 + 12 + 24, x = (SCREEN_W - w) / 2, y = (SCREEN_H - h) / 2;
+    const int rows = r->fight ? 4 : 3;
+    const int w = 680, h = 120 + rows * W::kRowH + (rows - 1) + 12 + 24, x = (SCREEN_W - w) / 2, y = (SCREEN_H - h) / 2;
     Focus::PushLayer(Focus::Layer::Sheet, []() { sRelOpen = -1; Motion::Forget(Ui::HashStr("rel.sheet")); }, Tx("hint.close"), SDL_Rect{ x, y, w, h });
     DimScreen((int)(130 * std::min(1.f, (float)((now - since) / 0.16))));
     const float e = Motion::Reduced() ? 1.f : Motion::Ease(Motion::Curve::Spring, std::min(1.f, (float)((now - since) / 0.42)));
@@ -55,21 +72,46 @@ static void RelationSheet(int miiIdx) {
     W::Avatar(x + 50, y + 56, 24, me, MiiAvatarSeed(miiIdx + 1, me), MiiFace(miiIdx + 1), MiiHairColor(miiIdx + 1), MiiPicture(miiIdx + 1));
     W::Avatar(x + 92, y + 56, 24, other, MiiAvatarSeed(r->other + 1, other), MiiFace(r->other + 1), MiiHairColor(r->other + 1), MiiPicture(r->other + 1));
     W::Marquee(Ui::HashStr("rel.sheet.title"), me + " & " + other, x + 130, y + 30, w - 160, gTheme.text, Font::Title, true);
-    DrawText(RelLabel(r->type), x + 130, y + 30 + TextH(Font::Title), RelTypeColor(r->type), Font::Body);
+    {
+        const std::string kind = RelLabel(r->type), tier = RelTier(*r);
+        DrawText(kind, x + 130, y + 30 + TextH(Font::Title), RelTypeColor(r->type), Font::Body);
+        if (!tier.empty()) {
+            const int tx = x + 130 + TextW(kind, Font::Body) + 10;
+            DrawText(FitText("·  " + tier, Font::Body, x + w - 30 - tx), tx, y + 30 + TextH(Font::Title), r->fight ? Ui::ToneColor(Ui::Tone::Bad) : gTheme.dim, Font::Body);
+        }
+    }
     int ti = 0;
     for (int k = 0; k < RELATION_TYPE_COUNT; k++) if (RELATION_TYPE_NAMES[k].hash == r->type) ti = k;
     const int ry0 = y + 104;
     const SDL_Rect rowT{ x + 10, ry0, w - 20, W::kRowH };
-    const int pair = r->pair; const bool selfA = r->selfA;
+    const int pair = r->pair; const bool selfA = r->selfA; const int otherIdx = r->other;
     W::RowStepper(Ui::HashStr("rel.type"), rowT, { Tx("mii.rel.type"), Tx("mii.rel.type.desc") }, RelLabel(r->type),
-                  (float)ti / (RELATION_TYPE_COUNT - 1), 1.f / (RELATION_TYPE_COUNT - 1), [ti, pair, selfA](int d) {
-                      static const uint32_t H_BASE = 0x8b41897eu, H_METER = 0x42c2fc2fu;
+                  (float)ti / (RELATION_TYPE_COUNT - 1), 1.f / (RELATION_TYPE_COUNT - 1), [ti, pair, selfA, miiIdx, otherIdx](int d) {
+                      static const uint32_t H_BASE = 0x8b41897eu, H_METER = 0x42c2fc2fu, H_BITS = 0x24433fbeu;
+                      if (d == 0) return;
                       const int myDir = selfA ? pair * 2 : pair * 2 + 1, otDir = selfA ? pair * 2 + 1 : pair * 2;
-                      const int nk = std::max(0, std::min(RELATION_TYPE_COUNT - 1, ti + d));
+                      // The next type that way these two can have: a romantic one
+                      // they can't (the game would call the save corrupt) is skipped,
+                      // and a toast says why.
+                      int nk = ti, why = kRelOk;
+                      for (int k = ti + (d > 0 ? 1 : -1); k >= 0 && k < RELATION_TYPE_COUNT; k += d > 0 ? 1 : -1) {
+                          const int b = RelRomanceBlock(miiIdx, otherIdx, pair, RELATION_TYPE_NAMES[k].hash);
+                          if (b == kRelOk) { nk = k; break; }
+                          if (why == kRelOk) why = b;
+                      }
+                      if (why != kRelOk) { Sound::Play(Sound::Voice::Err); Ui::ToastShow(RelBlockText(why, miiIdx, otherIdx), Ui::Tone::Neutral); }
+                      if (nk == ti) return;
                       const uint32_t nh = RELATION_TYPE_NAMES[nk].hash;
                       SaveEditor::SetEnumAt(gMiiSav, H_BASE, myDir, nh);
                       SaveEditor::SetEnumAt(gMiiSav, H_BASE, otDir, RelTypeCounterpart(nh));
                       if (RelMeterFixed(nh)) { SaveEditor::SetIntAt(gMiiSav, H_METER, myDir, 100); SaveEditor::SetIntAt(gMiiSav, H_METER, otDir, 100); }
+                      // Only sweethearts, the married and friends fight (the game's
+                      // fight levels): another type ends a fight, as in ltd-save-editor.
+                      if (nh != 0xc2d067a7u && nh != 0xb7ce0c18u && nh != 0xba939a42u) RelEndFight(pair);
+                      // A crush (BitFlag 0x02) is for friends and acquaintances only.
+                      if (nh != 0xba939a42u && nh != 0x354a0515u)
+                          for (int dir = pair * 2; dir <= pair * 2 + 1; dir++)
+                              SaveEditor::SetUIntAt(gMiiSav, H_BITS, dir, SaveEditor::GetUIntAt(gMiiSav, H_BITS, dir) & ~0x02u);
                       gMiiSavDirty = true;
                   });
     W::Hairline(x + 28, ry0 + W::kRowH, w - 56);
@@ -78,8 +120,25 @@ static void RelationSheet(int miiIdx) {
         W::RowLink(Ui::HashStr("rel.meter"), { x + 10, ry0 + W::kRowH + 1, w - 20, W::kRowH }, { Tx("mii.rel.meter"), Tx("mii.rel.meter.fixed") },
                    "100", nullptr, UiIcons::Id::Count);
     } else {
-        W::RowSlider(Ui::HashStr("rel.meter"), { x + 10, ry0 + W::kRowH + 1, w - 20, W::kRowH }, { Tx("mii.rel.meter"), Tx("mii.rel.meter.desc") },
-                     std::max(0.f, std::min(1.f, r->meter / 100.f)), 0.1f, std::to_string(r->meter), [](int d) { TRelMeterAdj(d * 10); });
+        const int m = r->meter;
+        const float frac = m <= 0 ? 0.f : m >= kRelMeterMax ? 1.f : std::max(0.02f, std::min(0.98f, (float)m / kRelMeterMax));
+        const std::string tier = RelTier(*r);
+        W::RowSlider(Ui::HashStr("rel.meter"), { x + 10, ry0 + W::kRowH + 1, w - 20, W::kRowH },
+                     { Tx("mii.rel.meter"), tier.empty() ? Tx("mii.rel.meter.desc") : tier + "  ·  " + Tx("mii.rel.meter.desc") },
+                     frac, 10.f / kRelMeterMax, std::to_string(m), [](int d) { TRelMeterAdj(d * 10); },
+                     [m, pair, selfA]() {
+                         const std::string s = ShowNumberKeyboard(Tx("mii.rel.meter"), std::to_string(m), 3);
+                         if (s.empty()) return;
+                         const long v = strtol(s.c_str(), nullptr, 10);
+                         const int nv = (int)std::max(0L, std::min((long)kRelMeterMax, v));
+                         if (nv != v) Ui::ToastShow(Tx("mii.rel.meter.range"), Ui::Tone::Neutral);
+                         // Typed: both sides take the number.
+                         static const uint32_t H_METER = 0x42c2fc2fu;
+                         SaveEditor::SetIntAt(gMiiSav, H_METER, selfA ? pair * 2 : pair * 2 + 1, nv);
+                         SaveEditor::SetIntAt(gMiiSav, H_METER, selfA ? pair * 2 + 1 : pair * 2, nv);
+                         gMiiSavDirty = true;
+                         Sound::Play(Sound::Voice::Ok, { (float)nv / kRelMeterMax, false, 0.6f });
+                     });
     }
     W::Hairline(x + 28, ry0 + 2 * W::kRowH + 1, w - 56);
     {
@@ -105,21 +164,83 @@ static void RelationSheet(int miiIdx) {
                        }
                    }, UiIcons::Id::Pencil);
     }
+    if (r->fight) {
+        // In a fight: the flag and the fight on both Miis end together.
+        W::Hairline(x + 28, ry0 + 3 * W::kRowH + 2, w - 56);
+        W::RowLink(Ui::HashStr("rel.fight"), { x + 10, ry0 + 3 * W::kRowH + 3, w - 20, W::kRowH }, { Tx("mii.rel.fight"), Tx("mii.rel.fight.desc") },
+                   Tx("mii.rel.fight.end"), [pair]() {
+                       if (RelEndFight(pair)) {
+                           gMiiSavDirty = true;
+                           Sound::Play(Sound::Voice::Done);
+                           Ui::ToastShow(Tx("mii.rel.fight.ended"), Ui::Tone::Good);
+                       }
+                   }, UiIcons::Id::Check);
+    }
     PopXform();
     Focus::PopLayer();
+}
+
+// ── All of a Mii's relations at once (issue #33, 1.x's Bulk 200 / Batch
+// know / Bulk 0) ─────────────────────────────────────────────────────────────
+static int sRelAsk = -1;   // the bulk action waiting for a yes (a RelBulkOp)
+static const char* const kRelBulkKey[3] = { "mii.rel.bulk.meet", "mii.rel.bulk.boost", "mii.rel.bulk.zero" };
+static int MiiRelBulkCard(int miiIdx, int x, int y, int w) {
+    MiiCard c{ x, y, w, 0 };
+    c.Begin(Tx("mii.rel.bulk"), 3);
+    static const RelBulkOp kOrder[3] = { RelBulkOp::Boost, RelBulkOp::Meet, RelBulkOp::Zero };
+    for (int i = 0; i < 3; i++) {
+        const RelBulkOp op = kOrder[i];
+        const int k = (int)op;
+        const int n = RelBulk(miiIdx, op, false);
+        W::RowLink(Ui::IdMix(Ui::HashStr("rel.bulk"), (uint32_t)k), c.Row(i == 2),
+                   { Tx(kRelBulkKey[k]), Tx((std::string(kRelBulkKey[k]) + ".desc").c_str()) }, std::to_string(n),
+                   [k, n]() {
+                       if (n == 0) {   // nothing to change: say why instead of asking
+                           Sound::Play(Sound::Voice::Err);
+                           Ui::ToastShow(Tx((std::string(kRelBulkKey[k]) + ".none").c_str()), Ui::Tone::Neutral);
+                           return;
+                       }
+                       sRelAsk = k;
+                       Motion::Forget(Ui::HashStr("rel.bulk.ask"));
+                   },
+                   op == RelBulkOp::Zero ? UiIcons::Id::Close : UiIcons::Id::Check, op == RelBulkOp::Zero);
+    }
+    return c.End();
+}
+static void MiiRelBulkAsk(int miiIdx) {
+    if (sRelAsk < 0) return;
+    const int k = sRelAsk;
+    const RelBulkOp op = (RelBulkOp)k;
+    const int n = RelBulk(miiIdx, op, false);
+    W::Dialog(Ui::HashStr("rel.bulk.ask"), op == RelBulkOp::Zero ? UiIcons::Id::Close : UiIcons::Id::Check,
+              op == RelBulkOp::Zero ? Ui::Tone::Bad : Ui::Tone::Accent, Tx(kRelBulkKey[k]),
+              TokenFill(Tx((std::string(kRelBulkKey[k]) + ".ask").c_str()), "{n}", std::to_string(n)),
+              { { Tx("picker.cancel"), W::Kind::Neutral, []() { sRelAsk = -1; } },
+                { Tx("hint.select"), op == RelBulkOp::Zero ? W::Kind::Danger : W::Kind::Primary, [k, op, miiIdx]() {
+                    sRelAsk = -1;
+                    const int done = RelBulk(miiIdx, op, true);
+                    Sound::Play(Sound::Voice::Done);
+                    Ui::ToastShow(TokenFill(Tx((std::string(kRelBulkKey[k]) + ".done").c_str()), "{n}", std::to_string(done)), Ui::Tone::Good);
+                } } },
+              0, []() { sRelAsk = -1; }, Tx("hint.cancel"));
 }
 
 static void MiiRelationsPage(int miiIdx, int x, int y, int w, const SDL_Rect& view) {
     const auto rels = MiiRelations(miiIdx);
     Focus::BeginScroll(Ui::HashStr("mii.rels"), view, sMii2Scroll);
     int yy = y - (int)sMii2Scroll.offset;
-    W::Eyebrow(x + 6, yy, TokenFill(Tx("mii.rel.count"), "{n}", std::to_string(rels.size())), gTheme.faint);
-    yy += 22;
+    const std::string count = TokenFill(Tx("mii.rel.count"), "{n}", std::to_string(rels.size()));
     if (rels.empty()) {
+        W::Eyebrow(x + 6, yy, count, gTheme.faint);
+        yy += 22;
         W::Card({ x, yy, w, 120 });
         DrawTextC(Tx("mii.no.relations"), x + w / 2, yy + 60, gTheme.dim, Font::Row);
         yy += 120;
     } else {
+        // All of them at once first, then each one.
+        yy = MiiRelBulkCard(miiIdx, x, yy, w);
+        W::Eyebrow(x + 6, yy, count, gTheme.faint);
+        yy += 22;
         const int rowH = 64;
         W::Card({ x, yy, w, (int)rels.size() * rowH + 12 });
         int ry = yy + 6;
@@ -140,11 +261,13 @@ static void MiiRelationsPage(int miiIdx, int x, int y, int w, const SDL_Rect& vi
                 W::Marquee(rid, other, rr.x + 64, rr.y + 8, w - 300, gTheme.text, Font::Row, Focus::Is(rid));
                 const SDL_Color tc = RelTypeColor(r.type);
                 FillDisc((float)(rr.x + 70), (float)(rr.y + 14 + TextH(Font::Row)), 4.f, tc);
-                DrawText(RelLabel(r.type), rr.x + 80, rr.y + 4 + TextH(Font::Row), gTheme.dim, Font::Body);
-                // The meter as a short bar.
+                const std::string tier = RelTier(r);
+                const std::string kind = tier.empty() ? RelLabel(r.type) : RelLabel(r.type) + "  ·  " + tier;
+                DrawText(FitText(kind, Font::Body, w - 300), rr.x + 80, rr.y + 4 + TextH(Font::Row), r.fight ? Ui::ToneColor(Ui::Tone::Bad) : gTheme.dim, Font::Body);
+                // The meter as a short bar, out of 200.
                 const int bw = 120, bx = rr.x + rr.w - 50 - bw;
                 FillRectRounded(bx, rr.y + rowH / 2 - 4, bw, 8, 4, Alpha(gTheme.text, 20));
-                FillRectRounded(bx, rr.y + rowH / 2 - 4, std::max(8, bw * std::max(0, std::min(100, r.meter)) / 100), 8, 4, tc);
+                FillRectRounded(bx, rr.y + rowH / 2 - 4, std::max(8, bw * std::max(0, std::min(kRelMeterMax, r.meter)) / kRelMeterMax), 8, 4, tc);
                 UiIcons::Draw(UiIcons::Id::ChevronRight, rr.x + rr.w - 24, rr.y + rowH / 2, 20, gTheme.faint);
                 W::EndPress();
             }
@@ -154,6 +277,7 @@ static void MiiRelationsPage(int miiIdx, int x, int y, int w, const SDL_Rect& vi
     }
     Focus::EndScroll((float)(yy + (int)sMii2Scroll.offset - y + 20));
     if (sRelOpen >= 0) RelationSheet(miiIdx);
+    MiiRelBulkAsk(miiIdx);
 }
 
 // ── Items ────────────────────────────────────────────────────────────────────

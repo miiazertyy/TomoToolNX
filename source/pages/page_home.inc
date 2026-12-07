@@ -78,6 +78,7 @@ static int MiiFace(int slot);
 static SDL_Color MiiHairColor(int slot);
 static SDL_Texture* MiiPicture(int slot);
 static uint32_t MiiAvatarSeed(int slot, const std::string& name);
+static void EnsureMiiSav();
 static void MiiSelect(int i);
 static Ui::Id MiiRowId(int slot);
 static void MiiOpenOverview();
@@ -377,6 +378,7 @@ static void HomeMap(SDL_Rect r) {
 static int sSpotIdx = -1;
 static double sSpotAt = -10;
 static void HomeSpotlight(SDL_Rect r) {
+    EnsureMiiSav();      // its picture and level are in Mii.sav (read here even before the Miis page)
     W::Card(r);
     W::Eyebrow(r.x + 22, r.y + 18, Tx("home.w.spotlight"), gTheme.faint);
     if (gMiis.empty()) {

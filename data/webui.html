@@ -6655,13 +6655,14 @@ function deleteMii(miiIdx){
   for(let p = 0; p < pc; p++){
     const a = getIntAt(e, H_IA, p), b = getIntAt(e, H_IB, p);
     if(a !== miiIdx && b !== miiIdx) continue;
+    relEndFight(e, p);
     setIntAt(e, H_IA, p, -1);
     setIntAt(e, H_IB, p, -1);
     setEnumAt(e, H_BASE, p*2,     H_INVALID);
     setEnumAt(e, H_BASE, p*2 + 1, H_INVALID);
     setIntAt (e, H_METER, p*2,     0);
     setIntAt (e, H_METER, p*2 + 1, 0);
-    setBoolAt(e, H('Mii.Relation.Info.IsFight'), p, false);
+    setFightAt(e, p, false);
     setUInt64At(e, H_TST, p, 0n);
   }
   // 2. Clear -1 sentinels in family / childcare arrays.
@@ -7126,11 +7127,54 @@ function relTierLabel(typeHash,meter,isFight){
 // Thin wrappers around the existing BoolArray accessors so the relations
 // panel reads naturally. getBoolAt / setBoolAt already check `type===1`
 // (BoolArray tag) and handle the bit math, so we don't have to.
+// The key is "Relation.Info.IsFight", with no "Mii." in front like every
+// Relation.* key; "Mii.Relation.Info.IsFight" (used up to 2.0.0) is in no
+// save, so fights were never shown nor ended.
+const H_REL_FIGHT=0xc2db3a72;
 function isFightAt(entries,pairIdx){
-  return getBoolAt(entries,H('Mii.Relation.Info.IsFight'),pairIdx);
+  return getBoolAt(entries,H_REL_FIGHT,pairIdx);
 }
 function setFightAt(entries,pairIdx,v){
-  setBoolAt(entries,H('Mii.Relation.Info.IsFight'),pairIdx,v);
+  setBoolAt(entries,H_REL_FIGHT,pairIdx,v);
+}
+// A fight is also a "trouble" on each of the two Miis (Mii.Trouble.Info.Id
+// FightCouple / FightLover / FightFriend / FightBase, aimed at the other).
+// Ending one clears both, as ltd-save-editor's clearFightTroubleBetween
+// does (the console's RelClearFightTroubleBetween); with the flag alone the
+// game starts the fight again.
+const FIGHT_TROUBLES=[0x9089118d,0x8fb06a7c,0xbc565094,0xdfa95364];
+function relClearFightTroubleBetween(e,a,b){
+  const hId=H('Mii.Trouble.Info.Id'),hMii=H('Mii.Trouble.Info.TargetMiiIndex');
+  // the trouble's other targets: [key, how many a Mii has, Int array?, empty value]
+  const T=[['TargetItemType',1,true,-1],['TargetFoodId',1,false,0],['TargetGoodsId',1,false,0],['TargetClothId',1,false,0],
+    ['TargetCoordinateId',1,false,0],['TargetUgcFoodIndex',1,true,-1],['TargetUgcGoodsIndex',1,true,-1],['TargetUgcTextIndex',1,true,-1],
+    ['TargetPresetIndex',1,true,-1],['TargetMapObject.MapObjectId',5,false,0],['TargetMapObject.GridPosX',5,true,0],['TargetMapObject.GridPosY',5,true,0]];
+  for(const [host,other] of [[a,b],[b,a]]){
+    if(host<0)continue;
+    if(!FIGHT_TROUBLES.includes(getAnyEnumAt(e,hId,host)>>>0))continue;
+    if(getIntAt(e,hMii,host*4)!==other)continue;
+    setAnyEnumAt(e,hId,host,0);
+    for(let s=0;s<4;s++)setIntAt(e,hMii,host*4+s,-1);
+    for(const [k,per,isInt,empty] of T){
+      const h=H('Mii.Trouble.Info.'+k);
+      for(let s=0;s<per;s++){if(isInt)setIntAt(e,h,host*per+s,empty);else setAnyEnumAt(e,h,host*per+s,empty);}
+    }
+    setUInt64At(e,H('Mii.Trouble.Info.NextGameTime'),host,0n);
+    setUInt64At(e,H('Mii.Trouble.Info.EndGameTime'),host,0n);
+    setBoolAt(e,H('Mii.Trouble.Info.IsFirstDemoDone'),host,false);
+  }
+}
+// Ends pair p's fight; false when it was not fighting.
+function relEndFight(e,p){
+  if(!isFightAt(e,p))return false;
+  setFightAt(e,p,false);
+  relClearFightTroubleBetween(e,getIntAt(e,0xf7420afb,p),getIntAt(e,0x4071f71c,p));
+  return true;
+}
+function relMakeUp(p){
+  if(!savMii)return;
+  if(relEndFight(savMii.entries,p))savMiiDirty=true;
+  renderMiiRelations();
 }
 
 // Port of source/main.cpp ComputeIslandVibe (which itself ports 2.13.0's
@@ -8094,7 +8138,7 @@ function onMiiChange(ev){
     // of so two-angry-Miis don't stay locked in a fight after the user
     // calms them down from the editor.
     if((h>>>0)===(H('Mii.Feeling.Type')>>>0)){
-      relMoodPersistAndCalmFights(idx);
+      relMoodPersistAndCalmFights(idx,parseInt(i.value)>>>0);
       // Re-render the relations panel if it's visible so the "fighting"
       // chip + tier labels reflect the calmed state without a tab swap.
       if(miiSubTab==='rel')renderMiiRelations();
@@ -8105,21 +8149,25 @@ function onMiiChange(ev){
   renderIslandVibeChip();
 }
 
-// Port of source/main.cpp RelMoodPersistAndCalmFights for the WebUI.
-// kFarFuture is ~50 game-years of seconds: well past any normal play
-// session, safely below UINT64 wraparound, and identical to what the
-// on-Switch path writes so the two editors agree byte-for-byte.
-function relMoodPersistAndCalmFights(miiIdx){
+// Port of source/main.cpp RelMoodPersistAndCalmFights. A mood other than
+// Normal runs until FeelingEndGameTime, a Unix time like every *GameTime in
+// the save; without one in the future the game drops the mood. Up to 2.0.0
+// this wrote "50 years" from 1970 (a 2019 date, already past). It now lasts
+// a day, like the game's fights; Normal and None have no end time. Any mood
+// but Angry also ends this Mii's fights (flag and trouble).
+function relMoodPersistAndCalmFights(miiIdx,mood){
   if(!savMii)return;
   const e=savMii.entries;
-  const kFarFuture=BigInt(50)*BigInt(365)*BigInt(24)*BigInt(3600);
-  setUInt64At(e,H('Mii.Feeling.FeelingEndGameTime'),miiIdx,kFarFuture);
-  // Walk pair table, clear IsFight on any pair involving this Mii.
+  const NONE=0xb6eede09,NORMAL=0x390b012d,ANGRY=0xf3046534;
+  const lasting=mood!==NONE&&mood!==NORMAL;
+  const end=lasting?BigInt(Math.floor(Date.now()/1000)+24*3600):0n;
+  setUInt64At(e,H('Mii.Feeling.FeelingEndGameTime'),miiIdx,end);
+  if(mood===ANGRY)return;
   const H_IA=0xf7420afb,H_IB=0x4071f71c;
   const pc=arrSize(e,H_IA);
   for(let p=0;p<pc;p++){
     const a=getIntAt(e,H_IA,p),b=getIntAt(e,H_IB,p);
-    if(a===miiIdx||b===miiIdx) setFightAt(e,p,false);
+    if(a===miiIdx||b===miiIdx) relEndFight(e,p);
   }
 }
 
@@ -11709,6 +11757,7 @@ function renderMiiRelations(){
       <div class="rel-row-head">
         <span class="rel-row-name">${esc(oName)}</span>
         <span style="font-size:.72rem;color:var(--muted)">pair #${i+1} &middot; slot ${other+1}${isFightHere?' &middot; <span style="color:#e07a7a">fighting</span>':''}</span>
+        ${isFightHere?`<button class="bl-btn-sm" onclick="relMakeUp(${i})" title="End this fight: the flag and the fight on both Miis" style="border-color:var(--ok);color:var(--ok)">Make up</button>`:''}
         ${isOutUnknown?'<button class="bl-btn-sm rel-batch-know" onclick="relBatchKnow()" title="Convert every Unknown relation for this Mii to Know with natural game values" style="margin-left:auto;border-color:var(--ok);color:var(--ok)">Batch Know</button>':''}
       </div>
       <div class="rel-row-fields">
@@ -11797,16 +11846,58 @@ function relBulkZero(){
   if(changed>0)savMiiDirty=true;
   renderMiiRelations();
 }
+// Port of source/main.cpp RelRomanceBlock (ltd-save-editor's
+// evaluateCoupleConstraints): why Miis `self` and `other` of pair `pair`
+// cannot take a romantic type, or '' when they can. The game calls a save
+// that breaks these corrupt (issue #35).
+function relRomanceBlock(e,self,other,pair,typeHash){
+  const COUPLE=0xc2d067a7,LOVER=0xb7ce0c18,EXLOVER=0x7783d4c3,DIVORCE=0xfe59f825;
+  const h=typeHash>>>0;
+  if(h!==COUPLE&&h!==LOVER&&h!==EXLOVER&&h!==DIVORCE)return '';
+  const H_GENDER=0x236e2d73,H_LOVEG=0xdfc82223,H_BLOOD=0x77d6afce,H_IA=0xf7420afb,H_IB=0x4071f71c,H_BASE=0x8b41897e;
+  const name=i=>getWStr32At(e,H('Mii.Name.Name'),i)||'?';
+  const attracted=(x,y)=>{
+    if(!findE(e,H_GENDER)||!findE(e,H_LOVEG))return true;
+    const g=getAnyEnumAt(e,H_GENDER,y)>>>0;
+    const slot=g===0x0ddcbe76?0:g===0x3b1f8b15?1:g===0x1053df72?2:-1;
+    return slot>=0&&getBoolAt(e,H_LOVEG,x*3+slot);
+  };
+  if(!attracted(self,other)||!attracted(other,self))return `${name(self)} and ${name(other)} are not attracted to each other, so they cannot have a romantic relation (the game would call the save corrupt).`;
+  const BLOOD=[0xdcfc7603,0xe193c5a2,0x1918f808,0x3b1d200a,0x2fd9785b,0x7e3cd550,0x804172f3];
+  for(const d of [pair*2,pair*2+1])if(BLOOD.includes(getAnyEnumAt(e,H_BLOOD,d)>>>0))return `${name(self)} and ${name(other)} are family by blood, so they cannot have a romantic relation.`;
+  if(h===COUPLE||h===LOVER){
+    const pc=arrSize(e,H_IA);
+    for(const m of [self,other])for(let p=0;p<pc;p++){
+      if(p===pair)continue;
+      const a=getIntAt(e,H_IA,p),b=getIntAt(e,H_IB,p);
+      if(a<0||b<0||(a!==m&&b!==m))continue;
+      const t1=getAnyEnumAt(e,H_BASE,p*2)>>>0,t2=getAnyEnumAt(e,H_BASE,p*2+1)>>>0;
+      if(t1===COUPLE||t1===LOVER||t2===COUPLE||t2===LOVER)return `${name(m)} already has a sweetheart or is married.`;
+    }
+  }
+  return '';
+}
 function onRelChange(ev){
   if(!savMii)return;
   const el=ev.target,pi=parseInt(el.dataset.pi),side=el.dataset.side;
   const e=savMii.entries;
-  const H_IA=0xf7420afb,H_BASE=0x8b41897e,H_METER=0x42c2fc2f;
+  const H_IA=0xf7420afb,H_IB=0x4071f71c,H_BASE=0x8b41897e,H_METER=0x42c2fc2f;
   const a=getIntAt(e,H_IA,pi),selfA=(a===savMiiSlot);
   const outIdx=selfA?pi*2:pi*2+1,inIdx=selfA?pi*2+1:pi*2;
   const arrIdx=(side==='out')?outIdx:inIdx;
   if(el.tagName==='SELECT'){
-    setEnumAt(e,H_BASE,arrIdx,parseInt(el.value)>>>0);
+    const nh=parseInt(el.value)>>>0;
+    const why=relRomanceBlock(e,getIntAt(e,H_IA,pi),getIntAt(e,H_IB,pi),pi,nh);
+    if(why){
+      if(window.ttToast)ttToast(why,'err');else setMiiStatus(why,'err');
+      renderMiiRelations();   // puts the dropdown back
+      return;
+    }
+    setEnumAt(e,H_BASE,arrIdx,nh);
+    // Only sweethearts, the married and friends fight: another type ends it.
+    const ot=getAnyEnumAt(e,H_BASE,arrIdx===outIdx?inIdx:outIdx)>>>0;
+    const fights=t=>t===0xc2d067a7||t===0xb7ce0c18||t===0xba939a42;
+    if(!fights(nh)&&!fights(ot))relEndFight(e,pi);
     renderMiiRelations();
   } else {
     setIntAt(e,H_METER,arrIdx,parseInt(el.value)||0);

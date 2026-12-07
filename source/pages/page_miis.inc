@@ -37,6 +37,21 @@ static void MiiSelect(int i) {
     W::ArriveContent(1);
 }
 
+// Mii.sav, read as soon as something needs a Mii's look (the Mii of the day
+// on Home, the hand on the Player page), not only when the Miis page opens:
+// without it a Mii shows its initial and the wrong level. Tried again every
+// 2 s while there is no save (IslandName does the same for Player.sav). Once
+// loaded it stays in step with the disk like the Miis page's copy
+// (FlushSavesToDisk / ReloadSavesFromDisk around every MiiManager write).
+static void EnsureMiiSav() {
+    if (gMiiSav.loaded) return;
+    static double sTry = -10;
+    if (Motion::Now() - sTry < 2.0) return;
+    sTry = Motion::Now();
+    std::string err;
+    SaveEditor::Load(SAVE_MII_SAV, gMiiSav, err);   // the Miis page reports a failure; here the initial stays
+}
+
 static uint32_t MiiAvatarSeed(int slot, const std::string& name) {
     uint32_t h = 2166136261u ^ (uint32_t)slot;
     for (unsigned char c : name) h = (h ^ c) * 16777619u;
@@ -47,6 +62,7 @@ static uint32_t MiiAvatarSeed(int slot, const std::string& name) {
 static int MiiFace(int slot) {
     static const uint32_t H_GENDER = SaveEditor::Hash("Mii.MiiMisc.FaceInfo.Gender");
     static const uint32_t H_FEMALE = SaveEditor::Hash("Female");
+    if (slot >= 1) EnsureMiiSav();
     if (!gMiiSav.loaded || slot < 1) return -1;
     return SaveEditor::GetEnumAt(gMiiSav, H_GENDER, slot - 1) == H_FEMALE ? 1 : 0;
 }
@@ -68,6 +84,7 @@ static SDL_Color MiiHairColor(int slot) {
         0xFF960D, 0xD19B69, 0xFFB266, 0xFFC28C, 0xE5CFB1, 0x414141, 0x9B9B9B, 0xBEBEBE, 0xDCD7CD, 0xFFFFFF,
     };
     static const uint32_t H_CI = SaveEditor::Hash("Mii.CharInfoEx");
+    if (slot >= 1) EnsureMiiSav();
     if (!gMiiSav.loaded || slot < 1) return SDL_Color{ 0, 0, 0, 0 };
     size_t n = 0;
     const uint8_t* ci = SaveEditor::GetBinAt(gMiiSav, H_CI, slot - 1, &n);
@@ -83,6 +100,7 @@ static SDL_Texture* MiiPicture(int slot) {
     static const uint32_t H_CI = SaveEditor::Hash("Mii.CharInfoEx");
     static const uint32_t H_PAINT = SaveEditor::Hash("Mii.MiiMisc.FaceInfo.FacePaintIndex");
     static const uint32_t H_PAINT_FRONT = SaveEditor::Hash("Mii.MiiMisc.FaceInfo.IsFacePaintFront");
+    if (slot >= 1) EnsureMiiSav();
     if (!gMiiSav.loaded || slot < 1 || !MiiArt::Available()) return nullptr;
     size_t n = 0;
     const uint8_t* ci = SaveEditor::GetBinAt(gMiiSav, H_CI, slot - 1, &n);

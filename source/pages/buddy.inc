@@ -24,9 +24,8 @@ SDL_Rect home{ 18, 20, 86, 54 };       // where Brand drew the logo last
 double homeSeen = -1, arrived = -10;   // when Brand last drew it; when it came back
 double drawnAt = -10, outAt = -10;     // when it was last drawn out here; when it left
 
-constexpr float kW = 86.f, kH = 54.f;          // the logo
-constexpr float kLeg = 12.f;                   // its legs
-constexpr float kFloor = SCREEN_H - 4.f;       // where its feet are
+constexpr float kW = 86.f, kH = 54.f;          // the logo (it has no legs: the sign itself sits on the floor)
+constexpr float kFloor = SCREEN_H - 4.f;       // where it stands
 constexpr float kGravity = 2300.f;             // px/s²
 
 uint32_t rng = 0x9E3779B9u;
@@ -35,12 +34,11 @@ int RandI(int n) { return n <= 1 ? 0 : std::min(n - 1, (int)(Rand() * n)); }
 float Clamp01(float v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
 
 // ── Where it is ──────────────────────────────────────────────────────────────
-float x = 0, y = 0, dir = 1;               // its feet (bottom middle); which way it faces
+float x = 0, y = 0, dir = 1;               // its bottom middle; which way it faces
 float vx = 0, vy = 0, ang = 0, spin = 0;   // flying: speed, its turn (degrees) and turning speed
 float fx = 0, fy = 0, tx = 0, ty = 0;      // a jump: from, to
 double t0 = 0;
-float stride = 0;                          // how far it has walked (its legs' swing)
-float legsK = 0;                           // its legs out (0 tucked in at home .. 1)
+float stride = 0;                          // how far it has walked (the hop of its waddle)
 bool landHardPending = false;              // a hard fall that bounced once: dizzy when it lands
 // A dialog, sheet or list is open: it stays out of the way (faded, taps go
 // through it to the buttons it may stand over).
@@ -194,13 +192,13 @@ void Hush() { if (say.kind != KNone) say.until = std::min(say.until, Motion::Now
 bool Saying() { return say.kind != KNone && Motion::Now() < say.until; }
 
 // ── Moving ───────────────────────────────────────────────────────────────────
-// The body's box around its feet (standing).
-SDL_Rect Rect() { return SDL_Rect{ (int)(x - kW / 2), (int)(y - kLeg - kH), (int)kW, (int)(kH + kLeg) }; }
+// The body's box (standing).
+SDL_Rect Rect() { return SDL_Rect{ (int)(x - kW / 2), (int)(y - kH), (int)kW, (int)kH }; }
 // What a finger can take it by (a little bigger than it, easy to catch).
 SDL_Rect HitRect() {
     if (st == Held || st == Fall) {
-        const float mid = y - kLeg - kH / 2.f;
-        return SDL_Rect{ (int)(x - kW / 2 - 12), (int)(mid - kH / 2 - 12), (int)kW + 24, (int)(kH + kLeg + 20) };
+        const float mid = y - kH / 2.f;
+        return SDL_Rect{ (int)(x - kW / 2 - 12), (int)(mid - kH / 2 - 12), (int)kW + 24, (int)(kH + 24) };
     }
     const SDL_Rect r = Rect();
     return SDL_Rect{ r.x - 10, r.y - 10, r.w + 20, r.h + 16 };
@@ -264,7 +262,7 @@ void LeaveHome() {
     Jump(std::max(70.f, std::min(SCREEN_W - 70.f, x + 160.f + Rand() * 300.f)), kFloor, Out);
     outAt = Motion::Now();
     lastInput = outAt;
-    ang = 0; spin = 0; legsK = 0;
+    ang = 0; spin = 0;
     NameTo(true);
     Sound::Play(Sound::Voice::Open);
 }
@@ -326,7 +324,7 @@ void Give() {
     Pick(now, AJoy);
     TalkLine("thanks", 2.0f);
     mood = std::min(1.f, mood + 0.35f);
-    for (int i = 0; i < 7; i++) Emit(PHeart, x + (Rand() - 0.5f) * 50.f, y - kLeg - kH * 0.7f, (Rand() - 0.5f) * 90.f, -90.f - Rand() * 80.f, 9.f + Rand() * 6.f, 1.4f);
+    for (int i = 0; i < 7; i++) Emit(PHeart, x + (Rand() - 0.5f) * 50.f, y - kH * 0.7f, (Rand() - 0.5f) * 90.f, -90.f - Rand() * 80.f, 9.f + Rand() * 6.f, 1.4f);
     Sound::Play(Sound::Voice::Receive);
     Sound::Play(Sound::Voice::Done, { 0.5f, false, 0.7f, 120.f });
 }
@@ -337,7 +335,7 @@ void PickUp(float fxp, float fyp) {
     st = Held;
     heldAt = now;
     // Held where the finger is, relative to its middle.
-    const float cx = x, cy = y - kLeg - kH / 2.f;
+    const float cx = x, cy = y - kH / 2.f;
     grabX = std::max(-kW / 2.f + 8.f, std::min(kW / 2.f - 8.f, fxp - cx));
     grabY = std::max(-kH / 2.f + 4.f, std::min(kH / 2.f - 4.f, fyp - cy));
     fingerX = lastFingerX = fxp; fingerY = fyp;
@@ -432,7 +430,7 @@ void Think(double now) {
     if (wasUnsaved && !unsaved && act != AThink) {
         TalkLine("saved");
         Pick(now, AJoy);
-        for (int i = 0; i < 4; i++) Emit(PSpark, x + (Rand() - 0.5f) * 70.f, y - kLeg - kH * (0.3f + 0.6f * Rand()), 0, -30.f, 8.f, 0.9f,
+        for (int i = 0; i < 4; i++) Emit(PSpark, x + (Rand() - 0.5f) * 70.f, y - kH * (0.3f + 0.6f * Rand()), 0, -30.f, 8.f, 0.9f,
                                          SDL_Color{ 255, 236, 140, 255 });
         nextChat = now + 12;
     }
@@ -495,8 +493,6 @@ void Think(double now) {
 }
 
 void Update(double now, float dt) {
-    // its legs: out when it is away from home
-    legsK = std::min(1.f, legsK + dt * 5.f);
     switch (st) {
         case Out:
         case Back: {
@@ -505,7 +501,6 @@ void Update(double now, float dt) {
             const float e = Motion::Ease(Motion::Curve::EaseOut, u);
             x = fx + (tx - fx) * e;
             y = fy + (ty - fy) * u;
-            if (st == Back) legsK = std::max(0.f, 1.f - u * 1.6f);
             if (u >= 1.f) {
                 if (st == Out) {
                     st = Walk; landed = now; ang = 0;
@@ -522,7 +517,7 @@ void Update(double now, float dt) {
                     nextChat = now + 12 + Rand() * 8;
                     wasUnsaved = HasUnsavedChanges();
                 } else {
-                    st = Home; arrived = now; legsK = 0;
+                    st = Home; arrived = now;
                     parts.clear();
                     say = Say();
                     headSign = SNone;
@@ -543,7 +538,7 @@ void Update(double now, float dt) {
             const float r = swing * 3.14159265f / 180.f;
             const float cx = fingerX - (grabX * cosf(r) - grabY * sinf(r));
             const float cy = fingerY - (grabX * sinf(r) + grabY * cosf(r));
-            x = cx; y = cy + kLeg + kH / 2.f;
+            x = cx; y = cy + kH / 2.f;
             ang = swing;
             if (fabsf(fvx) > 40.f) dir = fvx > 0 ? 1.f : -1.f;
             break;
@@ -557,7 +552,7 @@ void Update(double now, float dt) {
             const float half = kW / 2.f;
             if (x < half) { x = half; vx = fabsf(vx) * 0.55f; spin = -spin * 0.6f; Sound::Play(Sound::Voice::Tap, { 0.2f, true, 0.6f }); }
             if (x > SCREEN_W - half) { x = SCREEN_W - half; vx = -fabsf(vx) * 0.55f; spin = -spin * 0.6f; Sound::Play(Sound::Voice::Tap, { 0.2f, true, 0.6f }); }
-            if (y < kH + kLeg && vy < 0) { y = kH + kLeg; vy = fabsf(vy) * 0.3f; }
+            if (y < kH && vy < 0) { y = kH; vy = fabsf(vy) * 0.3f; }
             if (y >= kFloor) {
                 const float impact = vy;
                 if (impact > 900.f && fabsf(ang) < 400.f) {
@@ -598,12 +593,12 @@ void Update(double now, float dt) {
             }
             if (act == ALook) dir = sinf((float)(now - actAt) * 4.f) > 0 ? 1.f : -1.f;
             if (act == ASleep && fmod(now - actAt, 1.3) < dt && now - actAt > 1.0)
-                Emit(PZ, x + dir * 22.f, y - kLeg - kH * 0.75f, dir * 14.f, -26.f, 14.f, 2.2f);
+                Emit(PZ, x + dir * 22.f, y - kH * 0.75f, dir * 14.f, -26.f, 14.f, 2.2f);
             if ((act == ASing || act == ADance) && fmod(now - actAt, 0.7) < dt)
-                Emit(PNote, x + (Rand() - 0.5f) * 40.f, y - kLeg - kH, (Rand() - 0.5f) * 30.f, -45.f, 10.f, 1.6f,
+                Emit(PNote, x + (Rand() - 0.5f) * 40.f, y - kH, (Rand() - 0.5f) * 30.f, -45.f, 10.f, 1.6f,
                      Rand() < 0.5f ? SDL_Color{ 255, 120, 170, 255 } : SDL_Color{ 120, 150, 255, 255 });
             if (act == AJoy && fmod(now - actAt, 0.35) < dt)
-                Emit(PHeart, x + (Rand() - 0.5f) * 50.f, y - kLeg - kH * 0.8f, (Rand() - 0.5f) * 40.f, -70.f, 8.f + Rand() * 4.f, 1.2f);
+                Emit(PHeart, x + (Rand() - 0.5f) * 50.f, y - kH * 0.8f, (Rand() - 0.5f) * 40.f, -70.f, 8.f + Rand() * 4.f, 1.2f);
             Think(now);
             break;
         }
@@ -621,7 +616,7 @@ void Update(double now, float dt) {
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────
-const SDL_Color kSkin{ 243, 196, 160, 255 }, kSkinLine{ 196, 140, 104, 255 }, kShoe{ 58, 44, 40, 255 }, kInk{ 52, 48, 58, 255 };
+const SDL_Color kInk{ 52, 48, 58, 255 };
 
 void Heart(float cx, float cy, float s, SDL_Color c) {
     // two lobes and a point
@@ -669,19 +664,6 @@ void Star(float cx, float cy, float s, SDL_Color c) {
                              cx + cosf(b1) * s * 0.8f, cy + sinf(b1) * s * 0.8f };
         FillConvex(t, 3, c);
     }
-}
-
-void DrawLeg(float hx, float hy, float fx2, float fy2, float k, bool flipShoe) {
-    if (k <= 0.01f) return;
-    const float ex = hx + (fx2 - hx) * k, ey = hy + (fy2 - hy) * k;
-    FillCapsule(hx, hy, ex, ey, 6.6f, kSkinLine);
-    FillCapsule(hx, hy, ex, ey, 4.6f, kSkin);
-    // the shoe, pointing the way it faces
-    const float sw = 11.f * k, sh = 6.f * k;
-    const float off = flipShoe ? -2.5f : 2.5f;
-    FillRectRounded((int)(ex - sw / 2 + off), (int)(ey - sh / 2), (int)sw, (int)sh, (int)(sh / 2), kShoe);
-    FillRectRounded((int)(ex - sw / 2 + off + 2), (int)(ey - sh / 2 + 1), (int)(sw * 0.45f), (int)std::max(1.f, sh * 0.35f), 1,
-                    SDL_Color{ 255, 255, 255, 60 });
 }
 
 void DrawBubble(double now, float headX, float headY) {
@@ -817,8 +799,6 @@ void Draw() {
 
     // ── its pose ──
     float sx = 1.f, sy = 1.f, lift = 0.f, rot = 0.f, bodyDrop = 0.f;
-    float legSwing = 0.f;                     // walking: the legs' swing (−1..1)
-    bool sitting = false, dangling = false;
     const float t = (float)now, at = (float)(now - actAt);
     if (st == Out || st == Back) {
         const float dur = st == Out ? 0.75f : 0.85f;
@@ -827,47 +807,46 @@ void Draw() {
         sy = 1.f + 0.12f * (1.f - fabsf(1.f - 2.f * u));
         sx = 1.f / sy;
         if (st == Back) rot = 360.f * Motion::Ease(Motion::Curve::Swift, u) * (dir > 0 ? 1.f : -1.f);
-        dangling = true;
     } else if (st == Held) {
         rot = ang;
-        dangling = true;
-        // a kick of the legs when it is picked up
-        legSwing = sinf((float)(now - heldAt) * 22.f) * std::max(0.f, 1.f - (float)(now - heldAt) / 1.2f);
+        // a wriggle when it is picked up
+        const float k = std::max(0.f, 1.f - (float)(now - heldAt) / 1.2f);
+        sy = 1.f + 0.05f * sinf((float)(now - heldAt) * 22.f) * k; sx = 1.f / sy;
     } else if (st == Fall) {
         rot = ang;
-        dangling = true;
-        legSwing = sinf(t * 18.f);
     } else {
         switch (act) {
             case AWalk:
             case ARun: {
                 // (it leans the way it goes: the sign is never mirrored, its words stay readable)
+                // No legs: it waddles on its bottom edge, a little hop a step,
+                // squashed a moment each time it lands.
                 const float f = act == ARun ? 0.16f : 0.11f;
-                legSwing = sinf(stride * f);
-                lift = fabsf(sinf(stride * f)) * (act == ARun ? 5.f : 3.5f);
+                const float hop = fabsf(sinf(stride * f));
+                lift = hop * (act == ARun ? 9.f : 6.f);
+                sy = 1.f - 0.06f * (1.f - hop); sx = 1.f / sy;
                 rot = sinf(stride * f) * (act == ARun ? 3.f : 4.f) + dir * (act == ARun ? 7.f : 2.5f);
                 break;
             }
-            case ASing: legSwing = sinf(stride * 0.11f) * 0.6f; rot = sinf(t * 3.f) * 6.f; break;
+            case ASing: rot = sinf(t * 3.f) * 6.f; break;
             case ADance: {
                 const float b = sinf(at * 7.f);
                 rot = b * 10.f;
                 lift = fabsf(b) * 9.f;
-                legSwing = b;
                 if (fmod(at, 0.9f) < dt) dir = -dir;
                 break;
             }
             case ALook: break;
-            case ASit: case ASulk: sitting = true; sy = 0.92f; sx = 1.04f; rot = act == ASulk ? -dir * 6.f : 0.f; break;
+            case ASit: case ASulk: sy = 0.92f; sx = 1.04f; rot = act == ASulk ? -dir * 6.f : 0.f; break;
             case AHop: { const float u = Clamp01(at / 0.55f); lift = 44.f * 4.f * u * (1.f - u); sy = 1.f + 0.1f * sinf(u * 3.14159f); break; }
-            case AJoy: { const float u = fmodf(at, 0.6f) / 0.6f; lift = 30.f * 4.f * u * (1.f - u); rot = sinf(at * 10.f) * 6.f; legSwing = sinf(at * 20.f); break; }
+            case AJoy: { const float u = fmodf(at, 0.6f) / 0.6f; lift = 30.f * 4.f * u * (1.f - u); rot = sinf(at * 10.f) * 6.f; break; }
             case AWave: rot = sinf(at * 12.f) * 9.f * std::max(0.f, 1.f - at / 1.6f); break;
             case AYawn: { const float u = Clamp01(at / 1.2f); sy = 1.f + 0.14f * sinf(u * 3.14159f); sx = 1.f - 0.06f * sinf(u * 3.14159f); break; }
             case AThink: rot = sinf(t * 1.5f) * 2.f; break;
-            case ADizzy: rot = sinf(at * 6.f) * 8.f; sitting = at < 1.2f; break;
+            case ADizzy: rot = sinf(at * 6.f) * 8.f; break;
             case ATrip: {
                 // trips forward, lies a moment, gets up
-                if (at < 0.35f) { legSwing = sinf(at * 30.f); rot = dir * 90.f * Motion::Ease(Motion::Curve::CubicIn, at / 0.35f); }
+                if (at < 0.35f) { rot = dir * 90.f * Motion::Ease(Motion::Curve::CubicIn, at / 0.35f); }
                 else if (at < 1.4f) { rot = dir * 90.f; if (at - dt < 0.35f) { Sound::Play(Sound::Voice::Land, { 0.4f, false, 0.7f });
                     for (int i = 0; i < 5; i++) Emit(PDust, x + dir * 30.f + (Rand() - 0.5f) * 30.f, kFloor - 4.f, (Rand() - 0.5f) * 100.f, -20.f, 6.f, 0.5f); } }
                 else rot = dir * 90.f * (1.f - Motion::Ease(Motion::Curve::Spring, Clamp01((at - 1.4f) / 0.5f)));
@@ -875,7 +854,6 @@ void Draw() {
                 break;
             }
             case ASleep: {
-                sitting = true;
                 const float b = sinf(t * 1.6f);
                 sy = 0.9f + 0.025f * b; sx = 1.05f - 0.015f * b;
                 rot = dir * (10.f + 2.f * b);
@@ -889,15 +867,13 @@ void Draw() {
         if (lu >= 0 && lu < 1) { const float k = (1.f - lu) * 0.25f; sy *= 1.f - k; sx *= 1.f + k; }
         if (act == AIdle || act == ALook || act == AThink || act == ASit) { const float b = sinf(t * 3.f) * 0.02f; sy *= 1.f + b; }
     }
-    if (Motion::Reduced()) legSwing *= 0.3f;
 
     // ── where the body is ──
-    const float legLen = kLeg * legsK;
     float bx, by;                            // the body's middle
-    if (st == Held || st == Fall) { bx = x; by = y - kLeg - kH / 2.f; }
-    else { bx = x; by = y - (sitting ? 4.f : legLen) - kH * sy / 2.f - lift + bodyDrop; }
+    if (st == Held || st == Fall) { bx = x; by = y - kH / 2.f; }
+    else { bx = x; by = y - kH * sy / 2.f - lift + bodyDrop; }
     const float w = kW * sx, h = kH * sy;
-    // Its turn is about its feet on the floor, about its middle in the air.
+    // Its turn is about its bottom on the floor, about its middle in the air.
     float pivX = bx, pivY = by + h / 2.f;
     if (st == Held || st == Fall || st == Back || (st == Out)) { pivX = bx; pivY = by; }
     const float rr = rot * 3.14159265f / 180.f, cr = cosf(rr), sr = sinf(rr);
@@ -908,30 +884,10 @@ void Draw() {
 
     // ── its shadow on the floor, smaller the higher it is ──
     {
-        const float above = std::max(0.f, kFloor - (by + h / 2.f + legLen));
+        const float above = std::max(0.f, kFloor - (by + h / 2.f));
         const float sh = std::max(0.3f, 1.f - above / 260.f);
         const float floorY = st == Back ? std::min(kFloor, y) : kFloor;
         FillRectRounded((int)(bx - 32 * sh), (int)(floorY - 5), (int)(64 * sh), 10, 5, SDL_Color{ 0, 0, 0, (Uint8)(72 * sh) });
-    }
-
-    // ── legs (behind the body) ──
-    if (legsK > 0.01f) {
-        for (int side = -1; side <= 1; side += 2) {
-            float hx, hy;
-            turn(side * 15.f, kH / 2.f - 4.f, hx, hy);
-            float fx2, fy2;
-            const float sw = legSwing * (side < 0 ? 1.f : -1.f);
-            if (sitting) {
-                // out in front, a little bent
-                fx2 = hx + dir * (kLeg + 2.f) + side * 2.f; fy2 = std::min(kFloor - 3.f, hy + 4.f);
-            } else if (dangling) {
-                const float la = rr + sw * 0.6f;
-                fx2 = hx - sinf(la) * legLen; fy2 = hy + cosf(la) * legLen;
-            } else {
-                fx2 = hx + sw * 6.f * dir; fy2 = hy + legLen - std::max(0.f, sw * dir) * 3.f;
-            }
-            DrawLeg(hx, hy, fx2, fy2, 1.f, dir < 0);
-        }
     }
 
     // ── the body: the logo ──
